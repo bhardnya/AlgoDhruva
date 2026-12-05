@@ -29,8 +29,10 @@ trading:
   symbols:
     - BTCUSD
     - ETHUSD
-    - SOLUSD
+    - PAXGUSD
+    - SLVONUSD
     - XRPUSD
+    - SOLUSD
     - BNBUSD
   primary_timeframe: "4h"
   htf_timeframe: "1d"

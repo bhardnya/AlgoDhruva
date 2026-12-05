@@ -391,4 +391,11 @@ def create_app(state: BotRuntimeState) -> FastAPI:
             res = {"cancelled_orders": 0, "flattened_positions": 0}
         return {"kill_switch_active": True, "reason": reason, **res}
 
+    @app.post("/control/reset-kill-switch", dependencies=[Depends(verify_control_auth)])
+    def reset_kill_switch() -> dict[str, bool]:
+        rt: BotRuntimeState = app.state.runtime
+        rt.risk_engine.reset_kill_switch()
+        rt.db.log_audit("kill_switch_reset", "Kill switch cleared by admin")
+        return {"kill_switch_active": False}
+
     return app

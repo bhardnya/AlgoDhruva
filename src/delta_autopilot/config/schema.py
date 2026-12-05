@@ -26,7 +26,9 @@ class TradingConfig(BaseModel):
     mode: Literal["backtest", "paper", "live"] = "paper"
     live_trading_enabled: bool = False
     confirmation_phrase_required: str = "I UNDERSTAND LIVE TRADING RISK"
-    symbols: list[str] = Field(default_factory=lambda: ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "BNBUSD"])
+    symbols: list[str] = Field(
+        default_factory=lambda: ["BTCUSD", "ETHUSD", "PAXGUSD", "SLVONUSD", "XRPUSD", "SOLUSD", "BNBUSD"]
+    )
     primary_timeframe: str = "4h"
     htf_timeframe: str = "1d"
     ltf_timeframe: str = "1h"
