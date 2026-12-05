@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -239,9 +240,13 @@ class AppConfig(BaseModel):
 
 
 def load_config(path: str | Path = "config/config.yaml") -> AppConfig:
-    """Load and validate AppConfig from a YAML file."""
+    """Load and validate AppConfig from a YAML file (with optional env DB override)."""
     cfg_path = Path(path)
     if not cfg_path.exists():
         raise FileNotFoundError(f"Config file not found: {cfg_path}")
     raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
-    return AppConfig.model_validate(raw)
+    cfg = AppConfig.model_validate(raw)
+    db_override = os.getenv("DATABASE_URL", "").strip()
+    if db_override:
+        cfg.storage.database_url = db_override
+    return cfg

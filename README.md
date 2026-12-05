@@ -56,10 +56,13 @@ Terminal 2 (Streamlit UI on `:8501`):
 python -m delta_autopilot.main dashboard
 ```
 
-### 5. Run with Docker
+### 5. Run with Docker (24/7)
 ```bash
-docker compose up --build -d
+docker compose up -d --build
 ```
+
+### 6. Deploy 24/7 on Oracle Cloud (Always Free VM — Never Sleeps)
+See [deploy/oracle/ORACLE_FREE_DEPLOY.md](deploy/oracle/ORACLE_FREE_DEPLOY.md) for the one-command setup on Oracle Cloud Always Free (`VM.Standard.A1.Flex` or `VM.Standard.E2.1.Micro`) with systemd auto-boot and Docker `restart: always`.
 
 ### 6. Live Mode (Double Safety Gate)
 1. Set `exchange.environment: india_live` (or `global_live`) and `trading.live_trading_enabled: true` in `config/config.yaml`.
