@@ -300,11 +300,30 @@ def _render_right_admin_panel(cfg, status: dict) -> None:
                 else:
                     st.error(f"Failed: {res}")
 
-        st.markdown("**WhatsApp Setup Alerts (BTC • ETH • Gold)**")
+        st.markdown("**Link WhatsApp Number (BTC • ETH • Gold)**")
         st.caption(f"Watching: {', '.join(cfg.whatsapp.alert_symbols)}")
-        if st.button("Send Test WhatsApp Alert", use_container_width=True):
-            ok, res = _api_post("/admin/test-whatsapp")
-            st.success(f"Sent: {res}") if ok else st.error(f"Failed: {res}")
+        st.link_button(
+            "1. Activate CallMeBot on WhatsApp",
+            "https://wa.me/34644718199?text=I%20allow%20callmebot%20to%20send%20me%20messages",
+            use_container_width=True,
+        )
+        with st.form("wa_link_form"):
+            wa_prov = st.selectbox("WhatsApp Gateway", ["callmebot", "waha", "meta", "twilio"])
+            wa_num = st.text_input("Your WhatsApp Number", value=os.getenv("WHATSAPP_TO_NUMBER", "+919766400584"))
+            wa_key = st.text_input("CallMeBot API Key (from WhatsApp reply)", type="password", placeholder="Leave blank if using WAHA")
+            wa_waha = st.text_input("WAHA Server URL (for phone-only mode)", value=os.getenv("WAHA_BASE_URL", ""), placeholder="http://localhost:3000")
+            if st.form_submit_button("2. Link & Send Test Alert", use_container_width=True):
+                ok, res = _api_post(
+                    "/admin/whatsapp-link",
+                    {
+                        "provider": wa_prov,
+                        "to_number": wa_num,
+                        "callmebot_apikey": wa_key,
+                        "waha_base_url": wa_waha,
+                        "send_test": True,
+                    },
+                )
+                st.success(f"Linked! {res}") if ok else st.error(f"Failed: {res}")
 
         st.markdown("**Recent Security & Audit Logs**")
         logs = _api_get("/admin/audit-logs?limit=15", use_auth=True) or []

@@ -368,6 +368,8 @@ def main() -> None:
             twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
             twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
             callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
+            waha_base_url=os.getenv("WAHA_BASE_URL", ""),
+            waha_api_key=os.getenv("WAHA_API_KEY", ""),
         )
         ok = asyncio.run(
             wa.send_text(

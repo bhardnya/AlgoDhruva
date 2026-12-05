@@ -234,6 +234,29 @@ async def test_whatsapp_callmebot_and_btc_eth_gold_alert_symbols() -> None:
     assert "api.callmebot.com/whatsapp.php" in called_urls[0]
     assert "PAXGUSD" in called_urls[0]
 
+
+@pytest.mark.asyncio
+async def test_whatsapp_waha_phone_only_delivery() -> None:
+    import httpx
+    import json
+
+    captured = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured.append((str(req.url), json.loads(req.content.decode())))
+        return httpx.Response(200, json={"id": "msg_1"})
+
+    wa = WhatsAppNotifier(
+        provider="waha",
+        to_number="+919766400584",
+        waha_base_url="http://localhost:3000",
+        transport=httpx.MockTransport(handler),
+    )
+    ok = await wa.send_text("BTCUSD 1:2 setup ready!")
+    assert ok is True
+    assert captured[0][0] == "http://localhost:3000/api/sendText"
+    assert captured[0][1]["chatId"] == "919766400584@c.us"
+
     cfg.trading.live_trading_enabled = True
     with pytest.raises(RuntimeError, match="Confirmation phrase mismatch"):
         enforce_live_safety_gate(cfg, "wrong phrase")
@@ -359,3 +382,26 @@ async def test_whatsapp_callmebot_and_btc_eth_gold_alert_symbols() -> None:
     assert len(called_urls) == 1
     assert "api.callmebot.com/whatsapp.php" in called_urls[0]
     assert "PAXGUSD" in called_urls[0]
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_waha_phone_only_delivery() -> None:
+    import httpx
+    import json
+
+    captured = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured.append((str(req.url), json.loads(req.content.decode())))
+        return httpx.Response(200, json={"id": "msg_1"})
+
+    wa = WhatsAppNotifier(
+        provider="waha",
+        to_number="+919766400584",
+        waha_base_url="http://localhost:3000",
+        transport=httpx.MockTransport(handler),
+    )
+    ok = await wa.send_text("BTCUSD 1:2 setup ready!")
+    assert ok is True
+    assert captured[0][0] == "http://localhost:3000/api/sendText"
+    assert captured[0][1]["chatId"] == "919766400584@c.us"

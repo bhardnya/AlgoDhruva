@@ -52,6 +52,14 @@ class ToggleLiveGateRequest(BaseModel):
     totp_code: str
 
 
+class WhatsAppLinkRequest(BaseModel):
+    provider: str = "callmebot"
+    to_number: str = Field(..., min_length=6, max_length=24)
+    callmebot_apikey: str = ""
+    waha_base_url: str = ""
+    send_test: bool = True
+
+
 def _extract_bearer(authorization: str | None) -> str:
     if not authorization:
         return ""
@@ -236,6 +244,8 @@ def create_app(state: BotRuntimeState) -> FastAPI:
             twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
             twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
             callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
+            waha_base_url=os.getenv("WAHA_BASE_URL", ""),
+            waha_api_key=os.getenv("WAHA_API_KEY", ""),
         )
         if not wa.enabled:
             raise HTTPException(status_code=400, detail="WhatsApp credentials not configured in .env")
@@ -247,6 +257,46 @@ def create_app(state: BotRuntimeState) -> FastAPI:
             raise HTTPException(status_code=502, detail="WhatsApp provider rejected the test message")
         rt.db.log_audit("admin_test_whatsapp", f"Test WhatsApp alert sent by '{payload['sub']}'")
         return {"sent": True, "symbols": rt.cfg.whatsapp.alert_symbols}
+
+    @app.post("/admin/whatsapp-link")
+    async def admin_whatsapp_link(
+        req: WhatsAppLinkRequest,
+        payload: dict[str, Any] = Depends(require_admin_session),
+    ) -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        provider = req.provider.lower().strip()
+        if provider not in {"callmebot", "waha", "meta", "twilio"}:
+            raise HTTPException(status_code=422, detail="Unsupported WhatsApp provider")
+
+        rt.cfg.whatsapp.enabled = True
+        rt.cfg.whatsapp.provider = provider  # type: ignore[assignment]
+        os.environ["WHATSAPP_PROVIDER"] = provider
+        os.environ["WHATSAPP_TO_NUMBER"] = req.to_number.strip()
+        if req.callmebot_apikey.strip():
+            os.environ["CALLMEBOT_APIKEY"] = req.callmebot_apikey.strip()
+        if req.waha_base_url.strip():
+            os.environ["WAHA_BASE_URL"] = req.waha_base_url.strip()
+
+        rt.db.log_audit("admin_whatsapp_linked", f"Admin '{payload['sub']}' linked WhatsApp ({provider}) -> {req.to_number.strip()}")
+        test_sent = False
+        if req.send_test:
+            wa = WhatsAppNotifier(
+                provider=provider,
+                to_number=req.to_number.strip(),
+                meta_phone_number_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""),
+                meta_access_token=os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
+                twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", ""),
+                twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
+                twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
+                callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
+                waha_base_url=os.getenv("WAHA_BASE_URL", ""),
+                waha_api_key=os.getenv("WAHA_API_KEY", ""),
+            )
+            if wa.enabled:
+                test_sent = await wa.send_text(
+                    "✅ AlgoDhruva linked! Watching BTC, ETH & Gold 4H S&D setups (1:2+ RR)."
+                )
+        return {"linked": True, "provider": provider, "to_number": req.to_number.strip(), "test_sent": test_sent}
 
     # --- Market & Portfolio Views ---
     @app.get("/positions")

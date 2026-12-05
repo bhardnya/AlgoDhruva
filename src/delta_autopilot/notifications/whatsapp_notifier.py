@@ -26,6 +26,10 @@ class WhatsAppNotifier:
         twilio_from_number: str = "",
         # CallMeBot (simple personal testing)
         callmebot_apikey: str = "",
+        # Self-hosted WAHA WhatsApp Web bridge (phone-number-only once sender QR is scanned)
+        waha_base_url: str = "",
+        waha_api_key: str = "",
+        waha_session: str = "default",
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.provider = provider.lower().strip()
@@ -36,6 +40,9 @@ class WhatsAppNotifier:
         self.twilio_auth_token = twilio_auth_token.strip()
         self.twilio_from_number = twilio_from_number.strip()
         self.callmebot_apikey = callmebot_apikey.strip()
+        self.waha_base_url = waha_base_url.strip().rstrip("/")
+        self.waha_api_key = waha_api_key.strip()
+        self.waha_session = waha_session.strip() or "default"
         self._transport = transport
         self._sent_setup_ids: set[str] = set()
         self._sent_retest_ids: set[str] = set()
@@ -50,6 +57,8 @@ class WhatsAppNotifier:
             return bool(self.twilio_account_sid and self.twilio_auth_token and self.twilio_from_number)
         if self.provider == "callmebot":
             return bool(self.callmebot_apikey)
+        if self.provider == "waha":
+            return bool(self.waha_base_url)
         return False
 
     async def send_text(self, message: str) -> bool:
@@ -96,6 +105,23 @@ class WhatsAppNotifier:
                         f"phone={quote_plus(phone)}&text={quote_plus(message)}&apikey={quote_plus(self.callmebot_apikey)}"
                     )
                     resp = await client.get(url)
+                    resp.raise_for_status()
+                    return True
+
+                if self.provider == "waha":
+                    digits = "".join(ch for ch in self.to_number if ch.isdigit())
+                    headers = {"Content-Type": "application/json"}
+                    if self.waha_api_key:
+                        headers["X-Api-Key"] = self.waha_api_key
+                    resp = await client.post(
+                        f"{self.waha_base_url}/api/sendText",
+                        headers=headers,
+                        json={
+                            "chatId": f"{digits}@c.us",
+                            "text": message,
+                            "session": self.waha_session,
+                        },
+                    )
                     resp.raise_for_status()
                     return True
 
