@@ -191,6 +191,49 @@ async def test_whatsapp_setup_and_retest_confirmed_alerts() -> None:
     assert "RETEST CONFIRMED" in sent_bodies[1]
     assert "Stop Loss: *41550.0*" in sent_bodies[1]
 
+
+@pytest.mark.asyncio
+async def test_whatsapp_callmebot_and_btc_eth_gold_alert_symbols() -> None:
+    import httpx
+    from delta_autopilot.config import load_config
+
+    cfg = load_config("config/config.yaml")
+    assert cfg.whatsapp.enabled is True
+    assert cfg.whatsapp.alert_symbols == ["BTCUSD", "ETHUSD", "PAXGUSD"]
+
+    called_urls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        called_urls.append(str(req.url))
+        return httpx.Response(200, text="Message queued")
+
+    wa = WhatsAppNotifier(
+        provider="callmebot",
+        to_number="+919999999999",
+        callmebot_apikey="cb_key_123",
+        transport=httpx.MockTransport(handler),
+    )
+    ok = await wa.notify_trade_setup(
+        zone_id="z_gold_1",
+        symbol="PAXGUSD",
+        direction="long",
+        pattern="DBR",
+        score=95.9,
+        proximal=3638.7,
+        distal=3609.0,
+        entry=3638.7,
+        sl=3604.98,
+        tp1=3672.42,
+        tp2=3706.14,
+        rr_ratio=2.0,
+        lots=1,
+        leverage=50.0,
+    )
+    assert ok is True
+    assert len(called_urls) == 1
+    assert "api.callmebot.com/whatsapp.php" in called_urls[0]
+    assert "PAXGUSD" in called_urls[0]
+
     cfg.trading.live_trading_enabled = True
     with pytest.raises(RuntimeError, match="Confirmation phrase mismatch"):
         enforce_live_safety_gate(cfg, "wrong phrase")
@@ -273,3 +316,46 @@ async def test_whatsapp_setup_and_retest_confirmed_alerts() -> None:
     assert "1:2.0 RR" in sent_bodies[0]
     assert "RETEST CONFIRMED" in sent_bodies[1]
     assert "Stop Loss: *41550.0*" in sent_bodies[1]
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_callmebot_and_btc_eth_gold_alert_symbols() -> None:
+    import httpx
+    from delta_autopilot.config import load_config
+
+    cfg = load_config("config/config.yaml")
+    assert cfg.whatsapp.enabled is True
+    assert cfg.whatsapp.alert_symbols == ["BTCUSD", "ETHUSD", "PAXGUSD"]
+
+    called_urls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        called_urls.append(str(req.url))
+        return httpx.Response(200, text="Message queued")
+
+    wa = WhatsAppNotifier(
+        provider="callmebot",
+        to_number="+919999999999",
+        callmebot_apikey="cb_key_123",
+        transport=httpx.MockTransport(handler),
+    )
+    ok = await wa.notify_trade_setup(
+        zone_id="z_gold_1",
+        symbol="PAXGUSD",
+        direction="long",
+        pattern="DBR",
+        score=95.9,
+        proximal=3638.7,
+        distal=3609.0,
+        entry=3638.7,
+        sl=3604.98,
+        tp1=3672.42,
+        tp2=3706.14,
+        rr_ratio=2.0,
+        lots=1,
+        leverage=50.0,
+    )
+    assert ok is True
+    assert len(called_urls) == 1
+    assert "api.callmebot.com/whatsapp.php" in called_urls[0]
+    assert "PAXGUSD" in called_urls[0]

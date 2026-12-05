@@ -176,10 +176,16 @@ telegram:
   alert_on_new_zone: true
 
 whatsapp:
-  enabled: false
+  enabled: true
   # meta | twilio | callmebot
-  provider: meta
+  provider: callmebot
+  # Only send WhatsApp setup-ready & retest alerts for these symbols (BTC, Ethereum, Gold)
+  alert_symbols:
+    - BTCUSD
+    - ETHUSD
+    - PAXGUSD
   alert_on_setup_detected: true
+  alert_on_approaching: true
   alert_on_retest_confirmed: true
 
 logging:

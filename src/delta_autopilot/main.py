@@ -33,7 +33,7 @@ from delta_autopilot.notifications.logging_setup import setup_logging
 from delta_autopilot.notifications.telegram_bot import TelegramNotifier
 from delta_autopilot.notifications.whatsapp_notifier import WhatsAppNotifier
 from delta_autopilot.risk import RiskEngine
-from delta_autopilot.strategy import scan_universe
+from delta_autopilot.strategy import build_possible_setups, scan_universe
 
 logger = logging.getLogger("delta_autopilot.main")
 
@@ -218,14 +218,41 @@ async def cmd_run_trader(cfg: AppConfig, mode: str) -> None:
             _persist_zones(db, scan.zones_by_symbol)
             rt_state.last_scan_ts = now_ts
 
+            # Trigger WhatsApp alert whenever a 1:2+ setup is READY/APPROACHING for BTC, ETH, or Gold
+            wa_allowed_syms = set(cfg.whatsapp.alert_symbols or cfg.trading.symbols)
+            if cfg.whatsapp.enabled and wa.enabled and cfg.whatsapp.alert_on_setup_detected:
+                setups, _ = build_possible_setups(c4h_map, c1d_map, cfg)
+                ready_statuses = {"READY_RETEST", "APPROACHING_ZONE"} if cfg.whatsapp.alert_on_approaching else {"READY_RETEST"}
+                for stp in setups:
+                    if stp.symbol not in wa_allowed_syms or stp.status not in ready_statuses:
+                        continue
+                    if not stp.entry_price or not stp.stop_loss or not stp.tp2_price or (stp.rr_ratio or 0) < cfg.entry_exit.min_rr:
+                        continue
+                    lots = int(cfg.risk.fixed_lots_per_symbol.get(stp.symbol, cfg.risk.fixed_lots_default))
+                    await wa.notify_trade_setup(
+                        zone_id=f"{stp.symbol}_{stp.pattern}_{stp.proximal}",
+                        symbol=stp.symbol,
+                        direction=stp.direction,
+                        pattern=stp.pattern,
+                        score=stp.zone_score,
+                        proximal=stp.proximal or stp.entry_price,
+                        distal=stp.distal or stp.stop_loss,
+                        entry=stp.entry_price,
+                        sl=stp.stop_loss,
+                        tp1=stp.tp1_price or stp.entry_price,
+                        tp2=stp.tp2_price,
+                        rr_ratio=stp.rr_ratio or 2.0,
+                        lots=lots,
+                        leverage=cfg.risk.target_leverage,
+                    )
+
             for sig in scan.signals:
                 if sig.symbol not in products:
                     continue
                 tick = await exchange.fetch_ticker(sig.symbol)
                 dec = risk_engine.evaluate_signal(sig, products[sig.symbol], now_ts, tick.best_bid, tick.best_ask)
                 if dec.approved and dec.sizing is not None:
-                    # 1. Alert setup detected (with Entry, SL, TP1, 1:2 TP2)
-                    if wa.enabled and cfg.whatsapp.alert_on_setup_detected:
+                    if cfg.whatsapp.enabled and wa.enabled and cfg.whatsapp.alert_on_setup_detected and sig.symbol in wa_allowed_syms:
                         zone_match = next(
                             (z for z in scan.zones_by_symbol.get(sig.symbol, []) if z.zone_id == sig.zone_id),
                             None,
@@ -250,8 +277,7 @@ async def cmd_run_trader(cfg: AppConfig, mode: str) -> None:
                     if tr:
                         if tg.enabled:
                             await tg.notify_trade_opened(sig.symbol, sig.direction, tr.size, tr.entry_price, tr.sl_price, tr.tp2_price, sig.zone_score)
-                        # 2. Alert confirmed retest when entry triggers / fills immediately
-                        if wa.enabled and cfg.whatsapp.alert_on_retest_confirmed and tr.status == "open":
+                        if cfg.whatsapp.enabled and wa.enabled and cfg.whatsapp.alert_on_retest_confirmed and tr.status == "open" and sig.symbol in wa_allowed_syms:
                             await wa.notify_retest_confirmed(
                                 trade_key=tr.trade_id,
                                 symbol=sig.symbol,
@@ -305,6 +331,7 @@ def main() -> None:
     sub.add_parser("live", help="Run live trading autopilot (requires explicit double confirmation)")
     sub.add_parser("api", help="Run FastAPI backend server standalone")
     sub.add_parser("dashboard", help="Launch Streamlit monitoring & control dashboard")
+    sub.add_parser("test-whatsapp", help="Send a test WhatsApp alert using .env credentials")
 
     args = parser.parse_args()
     cfg = load_config(args.config)
@@ -317,6 +344,9 @@ def main() -> None:
             os.getenv("DELTA_API_KEY", ""),
             os.getenv("DELTA_API_SECRET", ""),
             os.getenv("TELEGRAM_BOT_TOKEN", ""),
+            os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
+            os.getenv("TWILIO_AUTH_TOKEN", ""),
+            os.getenv("CALLMEBOT_APIKEY", ""),
         ],
     )
 
@@ -328,6 +358,24 @@ def main() -> None:
         cmd_api_only(cfg)
     elif args.command == "dashboard":
         cmd_dashboard_only()
+    elif args.command == "test-whatsapp":
+        wa = WhatsAppNotifier(
+            provider=os.getenv("WHATSAPP_PROVIDER", cfg.whatsapp.provider),
+            to_number=os.getenv("WHATSAPP_TO_NUMBER", ""),
+            meta_phone_number_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""),
+            meta_access_token=os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
+            twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", ""),
+            twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
+            twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
+            callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
+        )
+        ok = asyncio.run(
+            wa.send_text(
+                "✅ AlgoDhruva WhatsApp Connected! Setup-ready & 1:2 RR retest alerts active for: "
+                + ", ".join(cfg.whatsapp.alert_symbols)
+            )
+        )
+        print("WhatsApp test sent:", ok)
 
 
 if __name__ == "__main__":

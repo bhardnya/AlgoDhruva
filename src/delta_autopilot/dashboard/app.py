@@ -300,6 +300,12 @@ def _render_right_admin_panel(cfg, status: dict) -> None:
                 else:
                     st.error(f"Failed: {res}")
 
+        st.markdown("**WhatsApp Setup Alerts (BTC • ETH • Gold)**")
+        st.caption(f"Watching: {', '.join(cfg.whatsapp.alert_symbols)}")
+        if st.button("Send Test WhatsApp Alert", use_container_width=True):
+            ok, res = _api_post("/admin/test-whatsapp")
+            st.success(f"Sent: {res}") if ok else st.error(f"Failed: {res}")
+
         st.markdown("**Recent Security & Audit Logs**")
         logs = _api_get("/admin/audit-logs?limit=15", use_auth=True) or []
         if logs:

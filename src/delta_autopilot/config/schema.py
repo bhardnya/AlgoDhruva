@@ -213,7 +213,9 @@ class TelegramConfig(BaseModel):
 class WhatsAppConfig(BaseModel):
     enabled: bool = False
     provider: Literal["meta", "twilio", "callmebot"] = "meta"
+    alert_symbols: list[str] = Field(default_factory=lambda: ["BTCUSD", "ETHUSD", "PAXGUSD"])
     alert_on_setup_detected: bool = True
+    alert_on_approaching: bool = True
     alert_on_retest_confirmed: bool = True
 
 

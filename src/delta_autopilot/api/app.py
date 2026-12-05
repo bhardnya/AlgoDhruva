@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from delta_autopilot.api.admin_auth import AdminAuthManager
 from delta_autopilot.api.state import BotRuntimeState
 from delta_autopilot.config.schema import RiskConfig
+from delta_autopilot.notifications.whatsapp_notifier import WhatsAppNotifier
 
 
 class SymbolsUpdateRequest(BaseModel):
@@ -220,6 +221,32 @@ def create_app(state: BotRuntimeState) -> FastAPI:
             f"Admin '{payload['sub']}' set live_trading_enabled={req.enable}",
         )
         return {"live_trading_enabled": rt.cfg.trading.live_trading_enabled}
+
+    @app.post("/admin/test-whatsapp")
+    async def admin_test_whatsapp(
+        payload: dict[str, Any] = Depends(require_admin_session),
+    ) -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        wa = WhatsAppNotifier(
+            provider=os.getenv("WHATSAPP_PROVIDER", rt.cfg.whatsapp.provider),
+            to_number=os.getenv("WHATSAPP_TO_NUMBER", ""),
+            meta_phone_number_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""),
+            meta_access_token=os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
+            twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", ""),
+            twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
+            twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
+            callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
+        )
+        if not wa.enabled:
+            raise HTTPException(status_code=400, detail="WhatsApp credentials not configured in .env")
+        ok = await wa.send_text(
+            "✅ AlgoDhruva Test Alert: Watching 4H S&D setups (1:2+ RR) for "
+            + ", ".join(rt.cfg.whatsapp.alert_symbols)
+        )
+        if not ok:
+            raise HTTPException(status_code=502, detail="WhatsApp provider rejected the test message")
+        rt.db.log_audit("admin_test_whatsapp", f"Test WhatsApp alert sent by '{payload['sub']}'")
+        return {"sent": True, "symbols": rt.cfg.whatsapp.alert_symbols}
 
     # --- Market & Portfolio Views ---
     @app.get("/positions")
