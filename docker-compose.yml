@@ -1,0 +1,39 @@
+services:
+  autopilot:
+    build: .
+    container_name: delta-autopilot-bot
+    env_file:
+      - .env
+    command: ["python", "-m", "delta_autopilot.main", "paper"]
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./config:/app/config:ro
+      - ./logs:/app/logs
+      - ./data_cache:/app/data_cache
+      - ./reports:/app/reports
+      - ./delta_autopilot.db:/app/delta_autopilot.db
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  dashboard:
+    build: .
+    container_name: delta-autopilot-dashboard
+    env_file:
+      - .env
+    environment:
+      - API_BASE_URL=http://autopilot:8000
+    command: ["streamlit", "run", "src/delta_autopilot/dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./config:/app/config:ro
+      - ./data_cache:/app/data_cache
+      - ./delta_autopilot.db:/app/delta_autopilot.db
+    depends_on:
+      - autopilot
+    restart: unless-stopped

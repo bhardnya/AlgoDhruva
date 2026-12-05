@@ -1,0 +1,187 @@
+# ==============================================================================
+# AlgoDhruva — Delta Exchange 4H Supply & Demand Autopilot Configuration
+# ==============================================================================
+# All strategy, risk, execution, and backtest parameters live here.
+# Validated strictly at startup by Pydantic (config/schema.py).
+# ==============================================================================
+
+exchange:
+  # india_live | india_testnet | global_live | global_testnet
+  environment: india_testnet
+  # Optional explicit URL overrides (leave null to use official environment defaults)
+  rest_base_url: null
+  ws_public_url: null
+  ws_private_url: null
+  request_timeout_s: 15.0
+  max_retries: 4
+  rate_limit_capacity: 20000
+  rate_limit_window_s: 300.0
+  ws_heartbeat_timeout_s: 35.0
+  rest_fallback_interval_s: 10.0
+
+trading:
+  # backtest | paper | live
+  mode: paper
+  # Double safety gate for LIVE trading:
+  # Must be true AND env LIVE_CONFIRMATION_PHRASE must match confirmation_phrase_required.
+  live_trading_enabled: false
+  confirmation_phrase_required: "I UNDERSTAND LIVE TRADING RISK"
+  symbols:
+    - BTCUSD
+    - ETHUSD
+    - SOLUSD
+    - XRPUSD
+    - BNBUSD
+  primary_timeframe: "4h"
+  htf_timeframe: "1d"
+  ltf_timeframe: "1h"
+  confirm_timeframe: "15m"
+  # Testing capital ($10 starting test account; increase when scaling up)
+  initial_equity_usd: 10.0
+  scan_interval_seconds: 60
+
+zones:
+  base_min_candles: 1
+  base_max_candles: 4
+  base_max_body_ratio: 0.50       # Base candle body < 50% of 20-bar average body
+  base_max_range_atr: 0.80        # Or total candle range < 0.8 * ATR(14)
+  impulse_min_body_atr: 1.50      # Leg-out impulse body >= 1.5 * ATR(14)
+  impulse_min_candles: 1
+  impulse_max_candles: 3
+  avg_body_lookback: 20
+  volume_ma_period: 20
+  volume_spike_mult: 1.5
+  # wick_distal_body_proximal | wick_both | body_both
+  boundary_mode: wick_distal_body_proximal
+  max_touches: 2
+  min_score_threshold: 65.0
+  stale_max_bars: 40
+  htf_confluence_atr_mult: 1.0
+  weights:
+    impulse_strength: 20.0
+    base_time: 15.0
+    freshness: 20.0
+    fvg_imbalance: 15.0
+    volume_spike: 10.0
+    htf_confluence: 10.0
+    room_to_run: 10.0
+
+filters:
+  ema_fast_period: 50
+  ema_slow_period: 200
+  htf_ema_period: 50
+  use_htf_1d_bias: true
+  allow_counter_trend: false
+  atr_period: 14
+  atr_percentile_lookback: 100
+  atr_min_percentile: 10.0
+  atr_max_percentile: 95.0
+  funding_long_max: 0.001         # Avoid longs if 8h funding > +0.10%
+  funding_short_min: -0.001       # Avoid shorts if 8h funding < -0.10%
+  use_oi_filter: true
+  swing_lookback: 3
+  require_structure_bos: false
+  avoid_equal_highs_lows: true
+  equal_level_tolerance_atr: 0.25
+  allow_liquidity_sweep_entry: true
+  session_filter_enabled: false
+  allowed_utc_hours: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+  blackout_windows: []
+  # Example blackout window:
+  # - name: "FOMC Rate Decision"
+  #   start_utc: "2026-12-16T18:30:00Z"
+  #   end_utc: "2026-12-16T20:00:00Z"
+
+entry_exit:
+  # limit_proximal (Mode A) | confirmation (Mode B)
+  entry_mode: limit_proximal
+  max_chase_distance_pct: 1.5
+  order_expiry_candles: 6
+  sl_atr_buffer: 0.20             # SL placed beyond distal line + 0.2 * ATR
+  max_sl_pct: 5.0                 # Cap max SL distance %
+  tp1_r: 1.0
+  tp1_close_pct: 0.40
+  move_sl_to_be_at_tp1: true
+  be_fee_buffer_mult: 2.0         # Offset BE by 2x taker fee so runner is net >= $0
+  tp2_r: 2.0
+  tp2_close_pct: 0.40
+  use_opposing_zone_tp2: true
+  # chandelier | ema | swing
+  runner_trail_mode: chandelier
+  runner_chandelier_atr_mult: 2.0
+  runner_ema_period: 21
+  min_rr: 2.0
+  small_size_1_target: tp2
+  small_size_2_split: tp1_and_runner
+  post_only_limit_entry: false
+
+risk:
+  # fixed_lots: use fixed_lots_per_symbol / fixed_lots_default (for $10 + 5 BTC lots testing)
+  # risk_pct:   size positions dynamically by risk_per_trade_pct of equity (recommended as account grows)
+  sizing_mode: fixed_lots
+  fixed_lots_default: 1
+  fixed_lots_per_symbol:
+    BTCUSD: 5
+  risk_per_trade_pct: 1.0
+  # Hard risk ceiling per trade (% of equity); RiskEngine vetoes trades whose SL loss exceeds this.
+  # With $10 capital & 5 BTC lots (~$214 notional), keep ~35% for testing, or lower to 1.5% when scaling equity.
+  max_risk_per_trade_pct: 35.0
+  equity_basis: total_equity
+  target_leverage: 50.0           # 50x - 100x per user configuration
+  max_leverage: 100.0
+  margin_mode: isolated
+  # Mandatory safety check: SL must trigger strictly before isolated liquidation price.
+  enforce_sl_before_liquidation: true
+  liquidation_safety_buffer_pct: 0.15
+  max_concurrent_positions: 3
+  max_margin_per_asset_pct: 60.0
+  max_total_margin_pct: 90.0
+  daily_loss_limit_pct: 20.0      # Tighten to 3.0% when running full risk_pct account
+  weekly_drawdown_limit_pct: 35.0
+  max_drawdown_circuit_breaker_pct: 50.0
+  max_consecutive_losses: 4
+  consecutive_loss_pause_hours: 24
+  correlation_groups:
+    - [BTCUSD, ETHUSD]
+  max_correlated_positions: 1
+  max_spread_pct: 0.25
+  max_slippage_pct: 0.30
+  kill_switch_flatten_positions: true
+
+backtest:
+  start_date: "2024-01-01"
+  end_date: "2026-12-01"
+  initial_equity_usd: 10000.0
+  maker_fee_rate: 0.0002
+  taker_fee_rate: 0.0005
+  slippage_bps: 3.0
+  funding_rate_8h: 0.0001
+  partial_fill_ratio: 1.0
+  monte_carlo_runs: 500
+  report_dir: reports
+
+storage:
+  database_url: "sqlite:///delta_autopilot.db"
+  candle_cache_dir: data_cache
+
+api:
+  host: "0.0.0.0"
+  port: 8000
+
+telegram:
+  enabled: false
+  daily_summary_utc_hour: 0
+  alert_on_new_zone: true
+
+whatsapp:
+  enabled: false
+  # meta | twilio | callmebot
+  provider: meta
+  alert_on_setup_detected: true
+  alert_on_retest_confirmed: true
+
+logging:
+  level: INFO
+  log_dir: logs
+  max_bytes: 10485760
+  backup_count: 5

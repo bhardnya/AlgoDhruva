@@ -1,0 +1,29 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Local data, logs, databases, generated reports
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+data_cache/
+reports/*.html
+!reports/.gitkeep
+
+# IDE
+.vscode/
+.idea/

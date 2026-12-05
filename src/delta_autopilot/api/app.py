@@ -1,0 +1,394 @@
+"""FastAPI control, monitoring, and 2FA-protected Admin backend for AlgoDhruva."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from delta_autopilot.api.admin_auth import AdminAuthManager
+from delta_autopilot.api.state import BotRuntimeState
+from delta_autopilot.config.schema import RiskConfig
+
+
+class SymbolsUpdateRequest(BaseModel):
+    symbols: list[str] = Field(..., min_length=1)
+
+
+class KillSwitchRequest(BaseModel):
+    reason: str = "api_kill_switch"
+    flatten: bool | None = None
+
+
+class AdminSetupRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class AdminVerify2FARequest(BaseModel):
+    username: str
+    totp_code: str
+
+
+class AdminLoginRequest(BaseModel):
+    username: str
+    password: str
+    totp_code: str
+
+
+class AdminChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(..., min_length=8, max_length=128)
+    totp_code: str
+
+
+class ToggleLiveGateRequest(BaseModel):
+    enable: bool
+    confirmation_phrase: str = ""
+    totp_code: str
+
+
+def _extract_bearer(authorization: str | None) -> str:
+    if not authorization:
+        return ""
+    if authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return authorization.strip()
+
+
+def create_app(state: BotRuntimeState) -> FastAPI:
+    app = FastAPI(title="AlgoDhruva — 4H Supply & Demand Autopilot API", version="0.1.0")
+    app.state.runtime = state
+    auth_mgr = AdminAuthManager(state.db)
+    app.state.admin_auth = auth_mgr
+
+    def require_admin_session(
+        request: Request,
+        authorization: str | None = Header(default=None),
+        x_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        token = x_admin_token or _extract_bearer(authorization)
+        try:
+            return auth_mgr.verify_session_token(token)
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    def verify_control_auth(
+        request: Request,
+        authorization: str | None = Header(default=None),
+        x_admin_token: str | None = Header(default=None),
+    ) -> None:
+        token = x_admin_token or _extract_bearer(authorization)
+        status = auth_mgr.bootstrap_status()
+        # Allow static API_AUTH_TOKEN when configured for headless automation
+        static_token = os.getenv("API_AUTH_TOKEN", "").strip()
+        if static_token and static_token != "change_me_in_production" and token == static_token:
+            return
+        # If Admin 2FA is enrolled, require valid 2FA-verified Admin session token
+        if status["enrolled"] and status["totp_enabled"]:
+            try:
+                auth_mgr.verify_session_token(token)
+                return
+            except PermissionError as exc:
+                raise HTTPException(status_code=401, detail=f"2FA Admin session required: {exc}") from exc
+
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        return {
+            "app": "AlgoDhruva",
+            "status": "ok",
+            "mode": rt.cfg.trading.mode,
+            "running": rt.running,
+            "paused": rt.risk_engine.state.manual_pause,
+            "kill_switch": rt.risk_engine.state.kill_switch_active,
+            "last_scan_ts": rt.last_scan_ts,
+        }
+
+    @app.get("/status")
+    def status() -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        rs = rt.risk_engine.state
+        return {
+            "app": "AlgoDhruva",
+            "mode": rt.cfg.trading.mode,
+            "environment": rt.cfg.exchange.environment,
+            "live_trading_enabled": rt.cfg.trading.live_trading_enabled,
+            "running": rt.running,
+            "paused": rs.manual_pause,
+            "kill_switch_active": rs.kill_switch_active,
+            "kill_switch_reason": rs.kill_switch_reason,
+            "halted_reason": rs.halted_reason,
+            "equity_usd": round(rs.equity, 4),
+            "available_margin_usd": round(rs.available_margin, 4),
+            "peak_equity_usd": rs.peak_equity,
+            "consecutive_losses": rs.consecutive_losses,
+            "symbols": rt.cfg.trading.symbols,
+            "open_positions_count": len([p for p in rs.open_positions if p.size != 0]),
+            "open_orders_count": len(rt.db.list_open_orders()),
+        }
+
+    # --- Admin & 2FA Endpoints ---
+    @app.get("/admin/bootstrap-status")
+    def admin_bootstrap_status() -> dict[str, Any]:
+        return auth_mgr.bootstrap_status()
+
+    @app.post("/admin/setup")
+    def admin_setup(req: AdminSetupRequest) -> dict[str, str]:
+        try:
+            return auth_mgr.setup_admin(req.username, req.password)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/admin/verify-2fa-setup")
+    def admin_verify_2fa_setup(req: AdminVerify2FARequest) -> dict[str, Any]:
+        try:
+            token = auth_mgr.activate_2fa(req.username, req.totp_code)
+            return {"totp_enabled": True, "session_token": token}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/admin/login")
+    def admin_login(req: AdminLoginRequest) -> dict[str, Any]:
+        try:
+            token = auth_mgr.login(req.username, req.password, req.totp_code)
+            return {"authenticated": True, "username": req.username.strip(), "session_token": token}
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    @app.post("/admin/logout")
+    def admin_logout(
+        authorization: str | None = Header(default=None),
+        x_admin_token: str | None = Header(default=None),
+    ) -> dict[str, bool]:
+        token = x_admin_token or _extract_bearer(authorization)
+        auth_mgr.revoke_token(token)
+        return {"logged_out": True}
+
+    @app.get("/admin/me")
+    def admin_me(payload: dict[str, Any] = Depends(require_admin_session)) -> dict[str, Any]:
+        return {"username": payload["sub"], "two_fa_verified": True, "exp": payload["exp"]}
+
+    @app.get("/admin/audit-logs")
+    def admin_audit_logs(
+        limit: int = 100,
+        _: dict[str, Any] = Depends(require_admin_session),
+    ) -> list[dict[str, Any]]:
+        rt: BotRuntimeState = app.state.runtime
+        return [
+            {
+                "id": row.id,
+                "ts": row.ts.isoformat() if row.ts else None,
+                "event_type": row.event_type,
+                "symbol": row.symbol,
+                "message": row.message,
+                "details_json": row.details_json,
+            }
+            for row in rt.db.list_audit_logs(limit=limit)
+        ]
+
+    @app.post("/admin/change-password")
+    def admin_change_password(
+        req: AdminChangePasswordRequest,
+        payload: dict[str, Any] = Depends(require_admin_session),
+    ) -> dict[str, bool]:
+        try:
+            auth_mgr.change_password(str(payload["sub"]), req.current_password, req.new_password, req.totp_code)
+            return {"password_changed": True}
+        except (PermissionError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/admin/toggle-live-gate")
+    def admin_toggle_live_gate(
+        req: ToggleLiveGateRequest,
+        payload: dict[str, Any] = Depends(require_admin_session),
+    ) -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        if not auth_mgr.verify_fresh_totp(str(payload["sub"]), req.totp_code):
+            raise HTTPException(status_code=401, detail="Invalid fresh 2FA code")
+        if req.enable and req.confirmation_phrase.strip() != rt.cfg.trading.confirmation_phrase_required:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Confirmation phrase must equal '{rt.cfg.trading.confirmation_phrase_required}'",
+            )
+        rt.cfg.trading.live_trading_enabled = req.enable
+        rt.db.log_audit(
+            "admin_live_gate_toggled",
+            f"Admin '{payload['sub']}' set live_trading_enabled={req.enable}",
+        )
+        return {"live_trading_enabled": rt.cfg.trading.live_trading_enabled}
+
+    # --- Market & Portfolio Views ---
+    @app.get("/positions")
+    def positions() -> list[dict[str, Any]]:
+        rt: BotRuntimeState = app.state.runtime
+        return [
+            {
+                "product_id": p.product_id,
+                "symbol": p.product_symbol,
+                "size": p.size,
+                "side": "long" if p.size > 0 else "short",
+                "entry_price": p.entry_price,
+                "mark_price": p.mark_price,
+                "unrealized_pnl": round(p.unrealized_pnl, 4),
+                "margin": round(p.margin, 4),
+                "leverage": p.leverage,
+            }
+            for p in rt.risk_engine.state.open_positions
+            if p.size != 0
+        ]
+
+    @app.get("/orders")
+    def orders() -> list[dict[str, Any]]:
+        rt: BotRuntimeState = app.state.runtime
+        return [
+            {
+                "client_order_id": o.client_order_id,
+                "exchange_order_id": o.exchange_order_id,
+                "symbol": o.symbol,
+                "side": o.side,
+                "size": o.size,
+                "unfilled_size": o.unfilled_size,
+                "order_type": o.order_type,
+                "role": o.role,
+                "state": o.state,
+                "limit_price": o.limit_price,
+                "stop_price": o.stop_price,
+                "reduce_only": o.reduce_only,
+            }
+            for o in rt.db.list_open_orders()
+        ]
+
+    @app.get("/zones")
+    def zones(symbol: str | None = None, state_filter: str | None = None) -> list[dict[str, Any]]:
+        rt: BotRuntimeState = app.state.runtime
+        rows = rt.db.list_zones(symbol=symbol, state=state_filter)
+        return [
+            {
+                "zone_id": z.zone_id,
+                "symbol": z.symbol,
+                "timeframe": z.timeframe,
+                "pattern": z.pattern,
+                "direction": z.direction,
+                "proximal": z.proximal,
+                "distal": z.distal,
+                "score": z.score,
+                "touches": z.touches,
+                "state": z.state,
+                "created_ts": z.created_ts,
+            }
+            for z in rows
+        ]
+
+    @app.get("/trades")
+    def trades(limit: int = 100) -> list[dict[str, Any]]:
+        rt: BotRuntimeState = app.state.runtime
+        return [
+            {
+                "trade_id": t.trade_id,
+                "symbol": t.symbol,
+                "direction": t.direction,
+                "entry_price": t.entry_price,
+                "exit_price": t.exit_price,
+                "size": t.size,
+                "remaining_size": t.remaining_size,
+                "leverage": t.leverage,
+                "sl_price": t.sl_price,
+                "tp1_price": t.tp1_price,
+                "tp2_price": t.tp2_price,
+                "realized_pnl": round(t.realized_pnl, 4),
+                "fees_paid": round(t.fees_paid, 4),
+                "r_multiple": t.r_multiple,
+                "status": t.status,
+                "zone_pattern": t.zone_pattern,
+                "opened_at": t.opened_at.isoformat() if t.opened_at else None,
+                "closed_at": t.closed_at.isoformat() if t.closed_at else None,
+            }
+            for t in rt.db.list_trades(limit=limit)
+        ]
+
+    @app.get("/pnl")
+    def pnl_summary() -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        all_trades = rt.db.list_trades(limit=1000)
+        now = datetime.now(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        week_start = day_start - timedelta(days=now.weekday())
+
+        daily = 0.0
+        weekly = 0.0
+        total = 0.0
+        by_asset: dict[str, float] = {}
+        for t in all_trades:
+            total += t.realized_pnl
+            by_asset[t.symbol] = round(by_asset.get(t.symbol, 0.0) + t.realized_pnl, 4)
+            ts = t.closed_at or t.opened_at
+            if ts is not None:
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                if ts >= day_start:
+                    daily += t.realized_pnl
+                if ts >= week_start:
+                    weekly += t.realized_pnl
+
+        return {
+            "total_realized_pnl": round(total, 4),
+            "daily_realized_pnl": round(daily, 4),
+            "weekly_realized_pnl": round(weekly, 4),
+            "by_asset": by_asset,
+        }
+
+    # --- Protected Control Endpoints ---
+    @app.post("/control/pause", dependencies=[Depends(verify_control_auth)])
+    def pause_bot() -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        rt.risk_engine.pause()
+        rt.db.log_audit("control_pause", "Trading paused via API")
+        return {"paused": True}
+
+    @app.post("/control/resume", dependencies=[Depends(verify_control_auth)])
+    def resume_bot() -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        rt.risk_engine.resume()
+        rt.db.log_audit("control_resume", "Trading resumed via API")
+        return {"paused": False}
+
+    @app.post("/control/symbols", dependencies=[Depends(verify_control_auth)])
+    def update_symbols(req: SymbolsUpdateRequest) -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        cleaned = [s.strip().upper() for s in req.symbols if s.strip()]
+        if not cleaned:
+            raise HTTPException(status_code=422, detail="At least one symbol is required")
+        rt.cfg.trading.symbols = cleaned
+        rt.db.log_audit("control_symbols", f"Updated symbols: {cleaned}")
+        return {"symbols": cleaned}
+
+    @app.post("/control/risk", dependencies=[Depends(verify_control_auth)])
+    def update_risk(payload: dict[str, Any]) -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        merged = {**rt.cfg.risk.model_dump(), **payload}
+        try:
+            validated = RiskConfig.model_validate(merged)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        rt.cfg.risk = validated
+        rt.risk_engine.update_config(validated)
+        rt.db.log_audit("control_risk", "Risk config updated via API", details=payload)
+        return validated.model_dump()
+
+    @app.post("/kill", dependencies=[Depends(verify_control_auth)])
+    async def kill_switch(req: KillSwitchRequest | None = None) -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        reason = req.reason if req else "api_kill_switch"
+        flatten = req.flatten if req else None
+        if rt.order_manager is not None:
+            res = await rt.order_manager.execute_kill_switch(reason=reason, flatten=flatten)
+        else:
+            rt.risk_engine.trigger_kill_switch(reason)
+            res = {"cancelled_orders": 0, "flattened_positions": 0}
+        return {"kill_switch_active": True, "reason": reason, **res}
+
+    return app
