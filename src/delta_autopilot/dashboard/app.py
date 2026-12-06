@@ -169,33 +169,62 @@ async def _refresh_market_data(cfg, store: CandleStore, tf: str) -> None:
 
 
 def _render_whatsapp_panel(cfg) -> None:
-    st.markdown("### WhatsApp Alert Setup (BTC • ETH • Gold)")
-    st.caption(f"Auto-alerts active for: **{', '.join(cfg.whatsapp.alert_symbols)}** on `1:2+ RR` setups & retests.")
-    st.link_button(
-        "1. Activate CallMeBot on WhatsApp (1-Click)",
-        "https://wa.me/34644718199?text=I%20allow%20callmebot%20to%20send%20me%20messages",
-        use_container_width=True,
+    st.markdown("### WhatsApp Member Alerts (Up to 3 Members — No CallMeBot)")
+    st.caption(
+        f"Auto-alerts active for **{', '.join(cfg.whatsapp.alert_symbols)}** on `1:2+ RR` setups & retests. "
+        "Add up to 3 phone numbers below — no per-member CallMeBot keys required."
     )
+    wa_stat = _api_get("/admin/whatsapp-status") or {}
+    saved_nums = list(wa_stat.get("member_numbers") or [])
+    if not saved_nums:
+        env_nums = os.getenv("WHATSAPP_TO_NUMBERS") or os.getenv("WHATSAPP_TO_NUMBER", "+919766400584")
+        saved_nums = [x.strip() for x in env_nums.split(",") if x.strip()]
+
+    m1_def = saved_nums[0] if len(saved_nums) > 0 else "+919766400584"
+    m2_def = saved_nums[1] if len(saved_nums) > 1 else ""
+    m3_def = saved_nums[2] if len(saved_nums) > 2 else ""
+
     with st.form("wa_quick_link_form"):
-        wa_prov = st.selectbox("Gateway", ["callmebot", "waha", "meta", "twilio"])
-        wa_num = st.text_input("Your WhatsApp Number", value=os.getenv("WHATSAPP_TO_NUMBER", "+919766400584"))
-        wa_key = st.text_input("CallMeBot API Key (from WhatsApp reply)", type="password", placeholder="Paste numeric apikey")
-        wa_waha = st.text_input("WAHA URL (optional phone-only bridge)", value=os.getenv("WAHA_BASE_URL", ""))
-        if st.form_submit_button("2. Link WhatsApp & Send Test Alert", type="primary", use_container_width=True):
+        prov_opts = ["waha", "meta", "twilio"]
+        cur_prov = str(wa_stat.get("provider") or cfg.whatsapp.provider)
+        p_idx = prov_opts.index(cur_prov) if cur_prov in prov_opts else 0
+        wa_prov = st.selectbox(
+            "Sender Gateway",
+            prov_opts,
+            index=p_idx,
+            format_func=lambda x: {
+                "waha": "waha (Phone Numbers Only — scan sender QR once)",
+                "meta": "meta (Meta WhatsApp Cloud API)",
+                "twilio": "twilio (Twilio WhatsApp API)",
+            }.get(x, x),
+        )
+        c1, c2, c3 = st.columns(3)
+        m1 = c1.text_input("Member 1 Phone", value=m1_def, placeholder="+919766400584")
+        m2 = c2.text_input("Member 2 Phone (optional)", value=m2_def, placeholder="+9198XXXXXXXX")
+        m3 = c3.text_input("Member 3 Phone (optional)", value=m3_def, placeholder="+9198XXXXXXXX")
+        wa_waha = st.text_input(
+            "WAHA Bridge URL (for `waha` sender)",
+            value=str(wa_stat.get("waha_base_url") or os.getenv("WAHA_BASE_URL", "http://localhost:3000")),
+        )
+        if st.form_submit_button("Save Members & Send Test Alert", type="primary", use_container_width=True):
+            nums = [x.strip() for x in (m1, m2, m3) if x.strip()]
             ok, res = _api_post(
                 "/admin/whatsapp-link",
                 {
                     "provider": wa_prov,
-                    "to_number": wa_num,
-                    "callmebot_apikey": wa_key,
+                    "member_numbers": nums,
                     "waha_base_url": wa_waha,
                     "send_test": True,
                 },
             )
             if ok:
-                st.success(f"Linked! Test sent: {res.get('test_sent')}")
+                st.success(f"Saved {len(res.get('member_numbers', []))} member(s)! Delivery: {res.get('delivery')}")
             else:
-                st.error(f"Sign in via Admin (2FA) first or check key: {res}")
+                st.error(f"Sign in via Admin (2FA) first or check gateway: {res}")
+    st.caption(
+        "Using `waha` on Oracle/Docker: open `http://<SERVER_IP>:3000` once, scan the WhatsApp Web QR code with your sender phone, "
+        "and all 2–3 member numbers above receive alerts automatically."
+    )
 
 
 def _render_admin_panel(cfg, status: dict) -> None:

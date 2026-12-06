@@ -1,4 +1,13 @@
 services:
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: algodhruva-whatsapp
+    ports:
+      - "3000:3000"
+    environment:
+      - WHATSAPP_DEFAULT_ENGINE=WEBJS
+    restart: always
+
   autopilot:
     build: .
     container_name: algodhruva-bot
@@ -6,6 +15,7 @@ services:
       - .env
     environment:
       - DATABASE_URL=sqlite:////app/db/delta_autopilot.db
+      - WAHA_BASE_URL=http://waha:3000
     command: ["python", "-m", "delta_autopilot.main", "paper"]
     ports:
       - "8000:8000"
@@ -15,6 +25,8 @@ services:
       - ./data_cache:/app/data_cache
       - ./reports:/app/reports
       - ./db:/app/db
+    depends_on:
+      - waha
     restart: always
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]

@@ -31,7 +31,7 @@ from delta_autopilot.execution import OrderManager, reconcile_startup_state
 from delta_autopilot.execution.paper_broker import PaperBroker
 from delta_autopilot.notifications.logging_setup import setup_logging
 from delta_autopilot.notifications.telegram_bot import TelegramNotifier
-from delta_autopilot.notifications.whatsapp_notifier import WhatsAppNotifier
+from delta_autopilot.notifications.whatsapp_notifier import WhatsAppNotifier, parse_phone_numbers
 from delta_autopilot.risk import RiskEngine
 from delta_autopilot.strategy import build_possible_setups, scan_universe
 
@@ -44,6 +44,26 @@ def _resolve_urls(cfg: AppConfig) -> tuple[str, str, str]:
     ws_pub = os.getenv("DELTA_WS_PUBLIC_URL") or cfg.exchange.ws_public_url or preset["ws_public"]
     ws_priv = os.getenv("DELTA_WS_PRIVATE_URL") or cfg.exchange.ws_private_url or preset["ws_private"]
     return rest_url, ws_pub, ws_priv
+
+
+def _build_whatsapp_notifier(cfg: AppConfig, db: Database) -> WhatsAppNotifier:
+    saved = db.get_setting("whatsapp", {}) or {}
+    provider = str(saved.get("provider") or os.getenv("WHATSAPP_PROVIDER", cfg.whatsapp.provider))
+    members = saved.get("member_numbers") or cfg.whatsapp.member_numbers or parse_phone_numbers(
+        os.getenv("WHATSAPP_TO_NUMBERS") or os.getenv("WHATSAPP_TO_NUMBER", "")
+    )
+    waha_url = str(saved.get("waha_base_url") or os.getenv("WAHA_BASE_URL", "http://localhost:3000"))
+    return WhatsAppNotifier(
+        provider=provider,
+        to_numbers=members,
+        waha_base_url=waha_url,
+        waha_api_key=os.getenv("WAHA_API_KEY", ""),
+        meta_phone_number_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""),
+        meta_access_token=os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
+        twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", ""),
+        twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
+        twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
+    )
 
 
 def enforce_live_safety_gate(cfg: AppConfig, non_interactive_phrase: str | None = None) -> None:
@@ -159,16 +179,7 @@ async def cmd_run_trader(cfg: AppConfig, mode: str) -> None:
         chat_id=os.getenv("TELEGRAM_CHAT_ID", ""),
         state=rt_state,
     )
-    wa = WhatsAppNotifier(
-        provider=os.getenv("WHATSAPP_PROVIDER", cfg.whatsapp.provider),
-        to_number=os.getenv("WHATSAPP_TO_NUMBER", ""),
-        meta_phone_number_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""),
-        meta_access_token=os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
-        twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", ""),
-        twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
-        twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
-        callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
-    )
+    wa = _build_whatsapp_notifier(cfg, db)
 
     gatekeeper = ClosedCandleGatekeeper()
     latest_prices: dict[str, float] = {}
@@ -357,7 +368,7 @@ def main() -> None:
             os.getenv("TELEGRAM_BOT_TOKEN", ""),
             os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
             os.getenv("TWILIO_AUTH_TOKEN", ""),
-            os.getenv("CALLMEBOT_APIKEY", ""),
+            os.getenv("WAHA_API_KEY", ""),
         ],
     )
 
@@ -370,25 +381,15 @@ def main() -> None:
     elif args.command == "dashboard":
         cmd_dashboard_only()
     elif args.command == "test-whatsapp":
-        wa = WhatsAppNotifier(
-            provider=os.getenv("WHATSAPP_PROVIDER", cfg.whatsapp.provider),
-            to_number=os.getenv("WHATSAPP_TO_NUMBER", ""),
-            meta_phone_number_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""),
-            meta_access_token=os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
-            twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", ""),
-            twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
-            twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
-            callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
-            waha_base_url=os.getenv("WAHA_BASE_URL", ""),
-            waha_api_key=os.getenv("WAHA_API_KEY", ""),
-        )
-        ok = asyncio.run(
-            wa.send_text(
+        db = Database(cfg.storage.database_url)
+        wa = _build_whatsapp_notifier(cfg, db)
+        res = asyncio.run(
+            wa.send_text_detailed(
                 "✅ AlgoDhruva WhatsApp Connected! Setup-ready & 1:2 RR retest alerts active for: "
                 + ", ".join(cfg.whatsapp.alert_symbols)
             )
         )
-        print("WhatsApp test sent:", ok)
+        print("WhatsApp test delivery:", res)
     elif args.command == "test-delta":
         env_override = os.getenv("DELTA_ENVIRONMENT", "").strip()
         if env_override in ENVIRONMENT_URLS:

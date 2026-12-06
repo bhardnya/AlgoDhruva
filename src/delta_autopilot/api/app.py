@@ -14,7 +14,7 @@ from delta_autopilot.api.state import BotRuntimeState
 from delta_autopilot.config.schema import RiskConfig
 from delta_autopilot.exchange.base import ProductSpec
 from delta_autopilot.exchange.rest_client import ENVIRONMENT_URLS, DeltaAPIError, DeltaRestClient
-from delta_autopilot.notifications.whatsapp_notifier import WhatsAppNotifier
+from delta_autopilot.notifications.whatsapp_notifier import WhatsAppNotifier, parse_phone_numbers
 from delta_autopilot.strategy.entry import TradeSignal
 
 
@@ -56,9 +56,9 @@ class ToggleLiveGateRequest(BaseModel):
 
 
 class WhatsAppLinkRequest(BaseModel):
-    provider: str = "callmebot"
-    to_number: str = Field(..., min_length=6, max_length=24)
-    callmebot_apikey: str = ""
+    provider: str = "waha"
+    member_numbers: list[str] = Field(default_factory=list)
+    to_number: str = ""
     waha_base_url: str = ""
     send_test: bool = True
 
@@ -283,33 +283,57 @@ def create_app(state: BotRuntimeState) -> FastAPI:
         )
         return {"live_trading_enabled": rt.cfg.trading.live_trading_enabled}
 
-    @app.post("/admin/test-whatsapp")
-    async def admin_test_whatsapp(
-        payload: dict[str, Any] = Depends(require_admin_session),
-    ) -> dict[str, Any]:
+    def _build_wa_from_state() -> WhatsAppNotifier:
         rt: BotRuntimeState = app.state.runtime
-        wa = WhatsAppNotifier(
-            provider=os.getenv("WHATSAPP_PROVIDER", rt.cfg.whatsapp.provider),
-            to_number=os.getenv("WHATSAPP_TO_NUMBER", ""),
+        saved = rt.db.get_setting("whatsapp", {}) or {}
+        provider = str(saved.get("provider") or os.getenv("WHATSAPP_PROVIDER", rt.cfg.whatsapp.provider))
+        members = saved.get("member_numbers") or rt.cfg.whatsapp.member_numbers or parse_phone_numbers(
+            os.getenv("WHATSAPP_TO_NUMBERS") or os.getenv("WHATSAPP_TO_NUMBER", "")
+        )
+        waha_url = str(saved.get("waha_base_url") or os.getenv("WAHA_BASE_URL", "http://localhost:3000"))
+        return WhatsAppNotifier(
+            provider=provider,
+            to_numbers=members,
+            waha_base_url=waha_url,
+            waha_api_key=os.getenv("WAHA_API_KEY", ""),
             meta_phone_number_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""),
             meta_access_token=os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
             twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", ""),
             twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
             twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
-            callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
-            waha_base_url=os.getenv("WAHA_BASE_URL", ""),
-            waha_api_key=os.getenv("WAHA_API_KEY", ""),
         )
+
+    @app.get("/admin/whatsapp-status")
+    def admin_whatsapp_status() -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        saved = rt.db.get_setting("whatsapp", {}) or {}
+        members = saved.get("member_numbers") or rt.cfg.whatsapp.member_numbers or parse_phone_numbers(
+            os.getenv("WHATSAPP_TO_NUMBERS") or os.getenv("WHATSAPP_TO_NUMBER", "")
+        )
+        return {
+            "enabled": rt.cfg.whatsapp.enabled,
+            "provider": saved.get("provider") or os.getenv("WHATSAPP_PROVIDER", rt.cfg.whatsapp.provider),
+            "member_numbers": members,
+            "max_members": rt.cfg.whatsapp.max_members,
+            "alert_symbols": rt.cfg.whatsapp.alert_symbols,
+            "waha_base_url": saved.get("waha_base_url") or os.getenv("WAHA_BASE_URL", "http://localhost:3000"),
+        }
+
+    @app.post("/admin/test-whatsapp")
+    async def admin_test_whatsapp(
+        payload: dict[str, Any] = Depends(require_admin_session),
+    ) -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        wa = _build_wa_from_state()
         if not wa.enabled:
-            raise HTTPException(status_code=400, detail="WhatsApp credentials not configured in .env")
-        ok = await wa.send_text(
-            "✅ AlgoDhruva Test Alert: Watching 4H S&D setups (1:2+ RR) for "
-            + ", ".join(rt.cfg.whatsapp.alert_symbols)
+            raise HTTPException(status_code=400, detail="Add 1-3 member numbers and configure WhatsApp gateway first")
+        results = await wa.send_text_detailed(
+            "✅ AlgoDhruva Test Alert: Watching BTC, ETH & Gold 4H S&D setups (1:2+ RR)."
         )
-        if not ok:
-            raise HTTPException(status_code=502, detail="WhatsApp provider rejected the test message")
-        rt.db.log_audit("admin_test_whatsapp", f"Test WhatsApp alert sent by '{payload['sub']}'")
-        return {"sent": True, "symbols": rt.cfg.whatsapp.alert_symbols}
+        if not any(results.values()):
+            raise HTTPException(status_code=502, detail=f"WhatsApp gateway failed for members: {results}")
+        rt.db.log_audit("admin_test_whatsapp", f"Test WhatsApp alert sent by '{payload['sub']}' -> {list(results.keys())}")
+        return {"sent": True, "delivery": results, "symbols": rt.cfg.whatsapp.alert_symbols}
 
     @app.post("/admin/whatsapp-link")
     async def admin_whatsapp_link(
@@ -318,38 +342,47 @@ def create_app(state: BotRuntimeState) -> FastAPI:
     ) -> dict[str, Any]:
         rt: BotRuntimeState = app.state.runtime
         provider = req.provider.lower().strip()
-        if provider not in {"callmebot", "waha", "meta", "twilio"}:
-            raise HTTPException(status_code=422, detail="Unsupported WhatsApp provider")
+        if provider not in {"waha", "meta", "twilio"}:
+            raise HTTPException(status_code=422, detail="Supported providers: waha, meta, twilio")
 
+        raw_list = list(req.member_numbers)
+        if req.to_number:
+            raw_list.extend(parse_phone_numbers(req.to_number))
+        members = parse_phone_numbers(raw_list)
+        if not members:
+            raise HTTPException(status_code=422, detail="Enter at least 1 valid phone number with country code (e.g. +919766400584)")
+        if len(members) > rt.cfg.whatsapp.max_members:
+            raise HTTPException(status_code=422, detail=f"Maximum {rt.cfg.whatsapp.max_members} member numbers allowed")
+
+        waha_url = req.waha_base_url.strip() or os.getenv("WAHA_BASE_URL", "http://localhost:3000")
         rt.cfg.whatsapp.enabled = True
         rt.cfg.whatsapp.provider = provider  # type: ignore[assignment]
+        rt.cfg.whatsapp.member_numbers = members
+        rt.db.set_setting(
+            "whatsapp",
+            {"provider": provider, "member_numbers": members, "waha_base_url": waha_url},
+        )
         os.environ["WHATSAPP_PROVIDER"] = provider
-        os.environ["WHATSAPP_TO_NUMBER"] = req.to_number.strip()
-        if req.callmebot_apikey.strip():
-            os.environ["CALLMEBOT_APIKEY"] = req.callmebot_apikey.strip()
-        if req.waha_base_url.strip():
-            os.environ["WAHA_BASE_URL"] = req.waha_base_url.strip()
+        os.environ["WHATSAPP_TO_NUMBERS"] = ",".join(members)
+        if waha_url:
+            os.environ["WAHA_BASE_URL"] = waha_url
+        _update_dotenv_vars(
+            {
+                "WHATSAPP_PROVIDER": provider,
+                "WHATSAPP_TO_NUMBERS": ",".join(members),
+                "WAHA_BASE_URL": waha_url,
+            }
+        )
 
-        rt.db.log_audit("admin_whatsapp_linked", f"Admin '{payload['sub']}' linked WhatsApp ({provider}) -> {req.to_number.strip()}")
-        test_sent = False
+        rt.db.log_audit("admin_whatsapp_linked", f"Admin '{payload['sub']}' linked {len(members)} WhatsApp member(s) via {provider}")
+        delivery: dict[str, bool] = {}
         if req.send_test:
-            wa = WhatsAppNotifier(
-                provider=provider,
-                to_number=req.to_number.strip(),
-                meta_phone_number_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""),
-                meta_access_token=os.getenv("WHATSAPP_ACCESS_TOKEN", ""),
-                twilio_account_sid=os.getenv("TWILIO_ACCOUNT_SID", ""),
-                twilio_auth_token=os.getenv("TWILIO_AUTH_TOKEN", ""),
-                twilio_from_number=os.getenv("TWILIO_WHATSAPP_FROM", ""),
-                callmebot_apikey=os.getenv("CALLMEBOT_APIKEY", ""),
-                waha_base_url=os.getenv("WAHA_BASE_URL", ""),
-                waha_api_key=os.getenv("WAHA_API_KEY", ""),
-            )
+            wa = _build_wa_from_state()
             if wa.enabled:
-                test_sent = await wa.send_text(
-                    "✅ AlgoDhruva linked! Watching BTC, ETH & Gold 4H S&D setups (1:2+ RR)."
+                delivery = await wa.send_text_detailed(
+                    "✅ AlgoDhruva linked! You will receive BTC, ETH & Gold 4H S&D alerts (1:2+ RR)."
                 )
-        return {"linked": True, "provider": provider, "to_number": req.to_number.strip(), "test_sent": test_sent}
+        return {"linked": True, "provider": provider, "member_numbers": members, "delivery": delivery}
 
     @app.get("/admin/delta-status")
     def admin_delta_status(

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from delta_autopilot.api.app import create_app
 from delta_autopilot.api.state import BotRuntimeState
-from delta_autopilot.config.schema import AppConfig
+from delta_autopilot.config.schema import AppConfig, load_config
 from delta_autopilot.data.db import Database
 from delta_autopilot.data.models import TradeRow, ZoneRow
 from delta_autopilot.main import enforce_live_safety_gate
@@ -193,69 +193,64 @@ async def test_whatsapp_setup_and_retest_confirmed_alerts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_whatsapp_callmebot_and_btc_eth_gold_alert_symbols() -> None:
+async def test_whatsapp_multi_member_broadcast_and_max_3_limit(tmp_path: Path) -> None:
     import httpx
-    from delta_autopilot.config import load_config
+    import json
+    import pyotp
 
     cfg = load_config("config/config.yaml")
     assert cfg.whatsapp.enabled is True
+    assert cfg.whatsapp.provider == "waha"
+    assert cfg.whatsapp.max_members == 3
     assert cfg.whatsapp.alert_symbols == ["BTCUSD", "ETHUSD", "PAXGUSD"]
 
-    called_urls: list[str] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        called_urls.append(str(req.url))
-        return httpx.Response(200, text="Message queued")
-
-    wa = WhatsAppNotifier(
-        provider="callmebot",
-        to_number="+919999999999",
-        callmebot_apikey="cb_key_123",
-        transport=httpx.MockTransport(handler),
-    )
-    ok = await wa.notify_trade_setup(
-        zone_id="z_gold_1",
-        symbol="PAXGUSD",
-        direction="long",
-        pattern="DBR",
-        score=95.9,
-        proximal=3638.7,
-        distal=3609.0,
-        entry=3638.7,
-        sl=3604.98,
-        tp1=3672.42,
-        tp2=3706.14,
-        rr_ratio=2.0,
-        lots=1,
-        leverage=50.0,
-    )
-    assert ok is True
-    assert len(called_urls) == 1
-    assert "api.callmebot.com/whatsapp.php" in called_urls[0]
-    assert "PAXGUSD" in called_urls[0]
-
-
-@pytest.mark.asyncio
-async def test_whatsapp_waha_phone_only_delivery() -> None:
-    import httpx
-    import json
-
-    captured = []
+    captured: list[tuple[str, dict]] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         captured.append((str(req.url), json.loads(req.content.decode())))
         return httpx.Response(200, json={"id": "msg_1"})
 
+    # Test broadcasting to 3 member numbers via WAHA
     wa = WhatsAppNotifier(
         provider="waha",
-        to_number="+919766400584",
+        to_numbers=["+919766400584", "+919800000001", "+919800000002"],
         waha_base_url="http://localhost:3000",
         transport=httpx.MockTransport(handler),
     )
-    ok = await wa.send_text("BTCUSD 1:2 setup ready!")
-    assert ok is True
-    assert captured[0][0] == "http://localhost:3000/api/sendText"
-    assert captured[0][1]["chatId"] == "919766400584@c.us"
+    res = await wa.send_text_detailed("BTCUSD 1:2 setup ready!")
+    assert len(res) == 3
+    assert all(res.values())
+    assert [c[1]["chatId"] for c in captured] == [
+        "919766400584@c.us",
+        "919800000001@c.us",
+        "919800000002@c.us",
+    ]
+
+    # Test /admin/whatsapp-link saves up to 3 numbers and rejects >3
+    db = Database(f"sqlite:///{tmp_path / 'wa_members.db'}")
+    re = RiskEngine(cfg.risk, cfg.entry_exit, initial_equity=10.0)
+    app = create_app(BotRuntimeState(cfg=cfg, db=db, risk_engine=re, running=True))
+    client = TestClient(app)
+    setup = client.post("/admin/setup", json={"username": "admin", "password": "StrongPassword!123"})
+    sec = setup.json()["totp_secret"]
+    act = client.post("/admin/verify-2fa-setup", json={"username": "admin", "totp_code": pyotp.TOTP(sec).now()})
+    headers = {"Authorization": f"Bearer {act.json()['session_token']}"}
+
+    too_many = client.post(
+        "/admin/whatsapp-link",
+        headers=headers,
+        json={"provider": "waha", "member_numbers": ["+911111111111", "+912222222222", "+913333333333", "+914444444444"], "send_test": False},
+    )
+    assert too_many.status_code == 422
+
+    ok_link = client.post(
+        "/admin/whatsapp-link",
+        headers=headers,
+        json={"provider": "waha", "member_numbers": ["+919766400584", "+919800000001", "+919800000002"], "send_test": False},
+    )
+    assert ok_link.status_code == 200
+    assert len(ok_link.json()["member_numbers"]) == 3
+    assert len(client.get("/admin/whatsapp-status").json()["member_numbers"]) == 3
 
     cfg.trading.live_trading_enabled = True
     with pytest.raises(RuntimeError, match="Confirmation phrase mismatch"):
@@ -342,66 +337,61 @@ async def test_whatsapp_setup_and_retest_confirmed_alerts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_whatsapp_callmebot_and_btc_eth_gold_alert_symbols() -> None:
+async def test_whatsapp_multi_member_broadcast_and_max_3_limit(tmp_path: Path) -> None:
     import httpx
-    from delta_autopilot.config import load_config
+    import json
+    import pyotp
 
     cfg = load_config("config/config.yaml")
     assert cfg.whatsapp.enabled is True
+    assert cfg.whatsapp.provider == "waha"
+    assert cfg.whatsapp.max_members == 3
     assert cfg.whatsapp.alert_symbols == ["BTCUSD", "ETHUSD", "PAXGUSD"]
 
-    called_urls: list[str] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        called_urls.append(str(req.url))
-        return httpx.Response(200, text="Message queued")
-
-    wa = WhatsAppNotifier(
-        provider="callmebot",
-        to_number="+919999999999",
-        callmebot_apikey="cb_key_123",
-        transport=httpx.MockTransport(handler),
-    )
-    ok = await wa.notify_trade_setup(
-        zone_id="z_gold_1",
-        symbol="PAXGUSD",
-        direction="long",
-        pattern="DBR",
-        score=95.9,
-        proximal=3638.7,
-        distal=3609.0,
-        entry=3638.7,
-        sl=3604.98,
-        tp1=3672.42,
-        tp2=3706.14,
-        rr_ratio=2.0,
-        lots=1,
-        leverage=50.0,
-    )
-    assert ok is True
-    assert len(called_urls) == 1
-    assert "api.callmebot.com/whatsapp.php" in called_urls[0]
-    assert "PAXGUSD" in called_urls[0]
-
-
-@pytest.mark.asyncio
-async def test_whatsapp_waha_phone_only_delivery() -> None:
-    import httpx
-    import json
-
-    captured = []
+    captured: list[tuple[str, dict]] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         captured.append((str(req.url), json.loads(req.content.decode())))
         return httpx.Response(200, json={"id": "msg_1"})
 
+    # Test broadcasting to 3 member numbers via WAHA
     wa = WhatsAppNotifier(
         provider="waha",
-        to_number="+919766400584",
+        to_numbers=["+919766400584", "+919800000001", "+919800000002"],
         waha_base_url="http://localhost:3000",
         transport=httpx.MockTransport(handler),
     )
-    ok = await wa.send_text("BTCUSD 1:2 setup ready!")
-    assert ok is True
-    assert captured[0][0] == "http://localhost:3000/api/sendText"
-    assert captured[0][1]["chatId"] == "919766400584@c.us"
+    res = await wa.send_text_detailed("BTCUSD 1:2 setup ready!")
+    assert len(res) == 3
+    assert all(res.values())
+    assert [c[1]["chatId"] for c in captured] == [
+        "919766400584@c.us",
+        "919800000001@c.us",
+        "919800000002@c.us",
+    ]
+
+    # Test /admin/whatsapp-link saves up to 3 numbers and rejects >3
+    db = Database(f"sqlite:///{tmp_path / 'wa_members.db'}")
+    re = RiskEngine(cfg.risk, cfg.entry_exit, initial_equity=10.0)
+    app = create_app(BotRuntimeState(cfg=cfg, db=db, risk_engine=re, running=True))
+    client = TestClient(app)
+    setup = client.post("/admin/setup", json={"username": "admin", "password": "StrongPassword!123"})
+    sec = setup.json()["totp_secret"]
+    act = client.post("/admin/verify-2fa-setup", json={"username": "admin", "totp_code": pyotp.TOTP(sec).now()})
+    headers = {"Authorization": f"Bearer {act.json()['session_token']}"}
+
+    too_many = client.post(
+        "/admin/whatsapp-link",
+        headers=headers,
+        json={"provider": "waha", "member_numbers": ["+911111111111", "+912222222222", "+913333333333", "+914444444444"], "send_test": False},
+    )
+    assert too_many.status_code == 422
+
+    ok_link = client.post(
+        "/admin/whatsapp-link",
+        headers=headers,
+        json={"provider": "waha", "member_numbers": ["+919766400584", "+919800000001", "+919800000002"], "send_test": False},
+    )
+    assert ok_link.status_code == 200
+    assert len(ok_link.json()["member_numbers"]) == 3
+    assert len(client.get("/admin/whatsapp-status").json()["member_numbers"]) == 3

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from delta_autopilot.data.models import (
     AdminUserRow,
+    AppSettingRow,
     AuditLogRow,
     Base,
     CandleRow,
@@ -201,3 +202,14 @@ class Database:
     def save_admin_user(self, row: AdminUserRow) -> None:
         with self.session() as sess:
             sess.merge(row)
+
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        with self.session() as sess:
+            row = sess.get(AppSettingRow, key)
+            if row is None:
+                return default
+            return json.loads(row.value_json)
+
+    def set_setting(self, key: str, value: Any) -> None:
+        with self.session() as sess:
+            sess.merge(AppSettingRow(key=key, value_json=json.dumps(value, default=str)))

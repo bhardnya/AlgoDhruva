@@ -179,8 +179,11 @@ telegram:
 
 whatsapp:
   enabled: true
-  # meta | twilio | callmebot
-  provider: callmebot
+  # waha (phone numbers only via QR bridge) | meta | twilio
+  provider: waha
+  # Up to 3 member numbers (also editable directly in the Dashboard UI)
+  member_numbers: []
+  max_members: 3
   # Only send WhatsApp setup-ready & retest alerts for these symbols (BTC, Ethereum, Gold)
   alert_symbols:
     - BTCUSD
