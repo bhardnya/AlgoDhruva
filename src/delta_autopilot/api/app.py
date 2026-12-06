@@ -13,6 +13,7 @@ from delta_autopilot.api.admin_auth import AdminAuthManager
 from delta_autopilot.api.state import BotRuntimeState
 from delta_autopilot.config.schema import RiskConfig
 from delta_autopilot.exchange.base import ProductSpec
+from delta_autopilot.exchange.rest_client import ENVIRONMENT_URLS, DeltaAPIError, DeltaRestClient
 from delta_autopilot.notifications.whatsapp_notifier import WhatsAppNotifier
 from delta_autopilot.strategy.entry import TradeSignal
 
@@ -72,6 +73,43 @@ class InstantScalpTradeRequest(BaseModel):
     lots: int | None = Field(default=None, ge=1)
     order_type: str = Field(default="market_order", pattern="^(market_order|limit_order)$")
     trigger_reason: str = "15m_quick_scalp"
+
+
+class DeltaLinkRequest(BaseModel):
+    environment: str = Field(..., pattern="^(india_testnet|india_live|global_testnet|global_live)$")
+    api_key: str = Field(..., min_length=6)
+    api_secret: str = Field(..., min_length=6)
+    save_to_env: bool = True
+
+
+def _mask_key(key: str) -> str:
+    k = key.strip()
+    if len(k) <= 8:
+        return "****"
+    return f"{k[:4]}****{k[-4:]}"
+
+
+def _update_dotenv_vars(updates: dict[str, str], env_path: str = ".env") -> None:
+    """Safely update or append key=value pairs in local .env without logging secrets."""
+    from pathlib import Path
+
+    p = Path(env_path)
+    lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+    seen: set[str] = set()
+    new_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            k = stripped.split("=", 1)[0].strip()
+            if k in updates:
+                new_lines.append(f"{k}={updates[k]}")
+                seen.add(k)
+                continue
+        new_lines.append(line)
+    for k, v in updates.items():
+        if k not in seen:
+            new_lines.append(f"{k}={v}")
+    p.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
 
 def _extract_bearer(authorization: str | None) -> str:
@@ -311,6 +349,81 @@ def create_app(state: BotRuntimeState) -> FastAPI:
                     "✅ AlgoDhruva linked! Watching BTC, ETH & Gold 4H S&D setups (1:2+ RR)."
                 )
         return {"linked": True, "provider": provider, "to_number": req.to_number.strip(), "test_sent": test_sent}
+
+    @app.get("/admin/delta-status")
+    def admin_delta_status(
+        _: dict[str, Any] = Depends(require_admin_session),
+    ) -> dict[str, Any]:
+        rt: BotRuntimeState = app.state.runtime
+        key = os.getenv("DELTA_API_KEY", "").strip()
+        secret = os.getenv("DELTA_API_SECRET", "").strip()
+        configured = bool(key and secret and key != "your_api_key_here" and secret != "your_api_secret_here")
+        env_name = rt.cfg.exchange.environment
+        return {
+            "configured": configured,
+            "environment": env_name,
+            "rest_base_url": ENVIRONMENT_URLS[env_name]["rest"],
+            "masked_api_key": _mask_key(key) if configured else None,
+            "mode": rt.cfg.trading.mode,
+            "live_trading_enabled": rt.cfg.trading.live_trading_enabled,
+        }
+
+    @app.post("/admin/delta-link")
+    async def admin_delta_link(
+        req: DeltaLinkRequest,
+        payload: dict[str, Any] = Depends(require_admin_session),
+    ) -> dict[str, Any]:
+        """Verify Delta Exchange API credentials live and link account securely."""
+        rt: BotRuntimeState = app.state.runtime
+        rest_url = ENVIRONMENT_URLS[req.environment]["rest"]
+        client = DeltaRestClient(
+            base_url=rest_url,
+            api_key=req.api_key.strip(),
+            api_secret=req.api_secret.strip(),
+        )
+        try:
+            balances = await client.fetch_balances()
+            positions = await client.fetch_positions()
+        except DeltaAPIError as exc:
+            rt.db.log_audit("delta_link_failed", f"Delta verification failed ({req.environment}): {exc}")
+            raise HTTPException(status_code=400, detail=f"Delta verification failed: {exc}") from exc
+        finally:
+            await client.close()
+
+        rt.cfg.exchange.environment = req.environment  # type: ignore[assignment]
+        os.environ["DELTA_ENVIRONMENT"] = req.environment
+        os.environ["DELTA_API_KEY"] = req.api_key.strip()
+        os.environ["DELTA_API_SECRET"] = req.api_secret.strip()
+        if req.save_to_env:
+            _update_dotenv_vars(
+                {
+                    "DELTA_ENVIRONMENT": req.environment,
+                    "DELTA_API_KEY": req.api_key.strip(),
+                    "DELTA_API_SECRET": req.api_secret.strip(),
+                }
+            )
+
+        usd_bal = next((b for b in balances if b.asset_symbol.upper() in {"USD", "USDT", "USDC"}), None)
+        if usd_bal is not None:
+            rt.risk_engine.state.equity = usd_bal.balance
+            rt.risk_engine.state.available_margin = usd_bal.available_balance
+
+        masked = _mask_key(req.api_key)
+        rt.db.log_audit(
+            "delta_account_linked",
+            f"Admin '{payload['sub']}' linked Delta Exchange ({req.environment}, key={masked})",
+        )
+        return {
+            "connected": True,
+            "environment": req.environment,
+            "rest_base_url": rest_url,
+            "masked_api_key": masked,
+            "balances": [
+                {"asset": b.asset_symbol, "balance": b.balance, "available": b.available_balance}
+                for b in balances
+            ],
+            "open_positions_count": len(positions),
+        }
 
     # --- Market & Portfolio Views ---
     @app.get("/positions")

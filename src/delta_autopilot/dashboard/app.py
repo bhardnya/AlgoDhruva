@@ -273,7 +273,32 @@ def _render_admin_panel(cfg, status: dict) -> None:
         st.session_state.pop("admin_user", None)
         st.rerun()
 
-    t_ctrl, t_risk, t_live, t_logs = st.tabs(["Bot Controls & Kill", "Pairs & Risk", "Live Trading Gate", "Audit Logs & Password"])
+    t_delta, t_ctrl, t_risk, t_live, t_logs = st.tabs(
+        ["Delta Exchange Link", "Bot Controls & Kill", "Pairs & Risk", "Live Trading Gate", "Audit Logs"]
+    )
+    with t_delta:
+        d_stat = _api_get("/admin/delta-status", use_auth=True) or {}
+        if d_stat.get("configured"):
+            st.success(f"Delta Key Configured: `{d_stat.get('masked_api_key')}` • Env: **{d_stat.get('environment')}**")
+        else:
+            st.warning("Delta Exchange API key not linked yet. Create a **Trading-Only** API key (NO withdrawals, IP whitelisted) on Delta Exchange.")
+        with st.form("delta_link_form"):
+            env_opts = ["india_testnet", "india_live", "global_testnet", "global_live"]
+            cur_env = str(d_stat.get("environment") or cfg.exchange.environment)
+            env_idx = env_opts.index(cur_env) if cur_env in env_opts else 0
+            d_env = st.selectbox("Delta Environment (test on india_testnet first)", env_opts, index=env_idx)
+            d_key = st.text_input("Delta API Key", type="password", placeholder="Paste Trading-Only API key")
+            d_sec = st.text_input("Delta API Secret", type="password", placeholder="Paste API Secret")
+            if st.form_submit_button("Verify & Link Delta Exchange Account", type="primary", use_container_width=True):
+                ok, res = _api_post(
+                    "/admin/delta-link",
+                    {"environment": d_env, "api_key": d_key, "api_secret": d_sec, "save_to_env": True},
+                )
+                if ok:
+                    st.success(f"Connected ({res.get('environment')})! Balances: {res.get('balances')} | Open Pos: {res.get('open_positions_count')}")
+                else:
+                    st.error(f"Connection failed: {res}")
+
     with t_ctrl:
         b1, b2, b3, b4 = st.columns(4)
         if b1.button("Pause Bot", use_container_width=True):

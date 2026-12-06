@@ -97,3 +97,45 @@ def test_admin_2fa_setup_login_lockout_and_protected_controls(tmp_path: Path) ->
     # Logout revokes token
     assert client.post("/admin/logout", headers=headers).status_code == 200
     assert client.get("/admin/me", headers=headers).status_code == 401
+
+
+def test_admin_delta_link_requires_2fa_and_never_leaks_secret(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+    from delta_autopilot.exchange.base import Balance
+    from delta_autopilot.exchange.rest_client import DeltaRestClient
+
+    cfg = AppConfig()
+    db = Database(f"sqlite:///{tmp_path / 'delta_link.db'}")
+    re = RiskEngine(cfg.risk, cfg.entry_exit, initial_equity=10.0)
+    app = create_app(BotRuntimeState(cfg=cfg, db=db, risk_engine=re, running=True))
+    client = TestClient(app)
+
+    setup = client.post("/admin/setup", json={"username": "admin", "password": "StrongPassword!123"})
+    secret = setup.json()["totp_secret"]
+    act = client.post("/admin/verify-2fa-setup", json={"username": "admin", "totp_code": pyotp.TOTP(secret).now()})
+    token = act.json()["session_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Unauthenticated delta status/link must be blocked
+    assert client.get("/admin/delta-status").status_code == 401
+    assert client.post("/admin/delta-link", json={"environment": "india_testnet", "api_key": "k1234567", "api_secret": "s1234567", "save_to_env": False}).status_code == 401
+
+    monkeypatch.setattr(DeltaRestClient, "fetch_balances", AsyncMock(return_value=[Balance("USD", 25.5, 25.5, 0.0, 0.0)]))
+    monkeypatch.setattr(DeltaRestClient, "fetch_positions", AsyncMock(return_value=[]))
+
+    resp = client.post(
+        "/admin/delta-link",
+        headers=headers,
+        json={
+            "environment": "india_testnet",
+            "api_key": "my_delta_key_9999",
+            "api_secret": "super_secret_do_not_leak",
+            "save_to_env": False,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is True
+    assert body["masked_api_key"] == "my_d****9999"
+    assert "super_secret_do_not_leak" not in resp.text
+    assert re.state.equity == 25.5

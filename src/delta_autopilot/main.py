@@ -342,6 +342,7 @@ def main() -> None:
     sub.add_parser("api", help="Run FastAPI backend server standalone")
     sub.add_parser("dashboard", help="Launch Streamlit monitoring & control dashboard")
     sub.add_parser("test-whatsapp", help="Send a test WhatsApp alert using .env credentials")
+    sub.add_parser("test-delta", help="Verify Delta Exchange API key & fetch wallet balance")
 
     args = parser.parse_args()
     cfg = load_config(args.config)
@@ -388,6 +389,23 @@ def main() -> None:
             )
         )
         print("WhatsApp test sent:", ok)
+    elif args.command == "test-delta":
+        env_override = os.getenv("DELTA_ENVIRONMENT", "").strip()
+        if env_override in ENVIRONMENT_URLS:
+            cfg.exchange.environment = env_override  # type: ignore[assignment]
+        rest_url, _, _ = _resolve_urls(cfg)
+        api_key = os.getenv("DELTA_API_KEY", "").strip()
+        api_secret = os.getenv("DELTA_API_SECRET", "").strip()
+
+        async def _check_delta() -> None:
+            async with DeltaRestClient(base_url=rest_url, api_key=api_key, api_secret=api_secret) as client:
+                bals = await client.fetch_balances()
+                pos = await client.fetch_positions()
+                print("Delta Connected:", cfg.exchange.environment, rest_url)
+                print("Balances:", [(b.asset_symbol, b.balance, b.available_balance) for b in bals])
+                print("Open positions:", len(pos))
+
+        asyncio.run(_check_delta())
 
 
 if __name__ == "__main__":
