@@ -305,7 +305,17 @@ async def cmd_run_trader(cfg: AppConfig, mode: str) -> None:
 def cmd_api_only(cfg: AppConfig) -> None:
     db = Database(cfg.storage.database_url)
     re = RiskEngine(cfg.risk, cfg.entry_exit, initial_equity=cfg.trading.initial_equity_usd)
-    rt = BotRuntimeState(cfg=cfg, db=db, risk_engine=re, running=False)
+    rest_url, _, _ = _resolve_urls(cfg)
+    market_client = DeltaRestClient(
+        base_url=rest_url,
+        api_key=os.getenv("DELTA_API_KEY", ""),
+        api_secret=os.getenv("DELTA_API_SECRET", ""),
+    )
+    om = None
+    if cfg.trading.mode == "paper":
+        paper = PaperBroker(market_client, initial_equity=cfg.trading.initial_equity_usd, bt_cfg=cfg.backtest)
+        om = OrderManager(paper, db, re, cfg)
+    rt = BotRuntimeState(cfg=cfg, db=db, risk_engine=re, order_manager=om, running=False)
     app = create_app(rt)
     uvicorn.run(app, host=cfg.api.host, port=cfg.api.port)
 

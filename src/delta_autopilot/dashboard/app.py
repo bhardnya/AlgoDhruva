@@ -18,6 +18,7 @@ from delta_autopilot.data import CandleStore, Database
 from delta_autopilot.data.models import ZoneRow
 from delta_autopilot.exchange import ENVIRONMENT_URLS, DeltaRestClient
 from delta_autopilot.strategy.indicators import ema
+from delta_autopilot.strategy.scalper import scan_15m_scalps
 from delta_autopilot.strategy.setup_board import ASSET_LABELS, PossibleTradeSetup, build_possible_setups
 
 APP_NAME = "AlgoDhruva"
@@ -155,13 +156,14 @@ def _fetch_live_tickers(rest_url: str, symbols: tuple[str, ...]) -> tuple[dict[s
 async def _refresh_market_data(cfg, store: CandleStore, tf: str) -> None:
     rest_url = ENVIRONMENT_URLS[cfg.exchange.environment]["rest"]
     end_ts = int(time.time())
-    lookback = 30 * 86400 if tf == "1h" else 90 * 86400
+    lookback = 7 * 86400 if tf == "15m" else (30 * 86400 if tf == "1h" else 90 * 86400)
     async with DeltaRestClient(base_url=rest_url) as ex:
         store.exchange = ex
         for sym in cfg.trading.symbols:
             try:
                 await store.sync_candles(sym, tf, end_ts - lookback, end_ts)
-                await store.sync_candles(sym, "1d", end_ts - 150 * 86400, end_ts)
+                if tf != "15m":
+                    await store.sync_candles(sym, "1d", end_ts - 150 * 86400, end_ts)
             except Exception:
                 pass
 
@@ -461,6 +463,133 @@ def render_dashboard() -> None:
         for s in setups
     ]
     st.dataframe(pd.DataFrame(setup_rows), use_container_width=True, height=275)
+
+    # SEPARATE WINDOW BELOW LIVE TRADE: 15m Quick Scalping & Instant Trade Terminal
+    with st.container(border=True):
+        sc_head_l, sc_head_r = st.columns([4.2, 1.2])
+        sc_head_l.markdown("### ⚡ 15m Quick Scalping & Instant Trade Window (1:2 RR)")
+        if sc_head_r.button("Sync 15m Scalp Feed", use_container_width=True):
+            _fetch_live_tickers.clear()
+            with st.spinner("Syncing 15m candles from Delta Exchange..."):
+                asyncio.run(_refresh_market_data(cfg, store, "15m"))
+                st.rerun()
+
+        c15m_map = {s: store.load_dataframe(s, "15m").tail(160) for s in symbols}
+        scalps = scan_15m_scalps(c15m_map, cfg, live_prices=live_prices)
+        scalp_by_sym = {sc.symbol: sc for sc in scalps}
+
+        sc_left, sc_right = st.columns([1.65, 1.0], gap="medium")
+        with sc_left:
+            scalp_rows = [
+                {
+                    "Asset": sc.asset_name,
+                    "Live": sc.live_price,
+                    "15m Signal": sc.signal,
+                    "Trigger": sc.trigger,
+                    "RSI": sc.rsi14,
+                    "Entry": sc.entry_price,
+                    "SL": sc.stop_loss,
+                    "Target (1:2)": sc.tp2_price,
+                    "Score": sc.score,
+                }
+                for sc in scalps
+            ]
+            st.dataframe(pd.DataFrame(scalp_rows), use_container_width=True, height=235)
+
+            sc_chart_sym = st.selectbox(
+                "15m Scalp Chart Pair",
+                options=symbols,
+                key="scalp_chart_sym",
+                format_func=lambda sym: f"{ASSET_LABELS.get(sym, sym)} [{sym}]",
+            )
+            df_15m = c15m_map.get(sc_chart_sym, pd.DataFrame()).tail(80).copy()
+            sc_sel = scalp_by_sym.get(sc_chart_sym)
+            if not df_15m.empty:
+                xs15 = [datetime.fromtimestamp(int(t), tz=timezone.utc) for t in df_15m["timestamp"]]
+                fig15 = go.Figure(
+                    data=[
+                        go.Candlestick(
+                            x=xs15,
+                            open=df_15m["open"],
+                            high=df_15m["high"],
+                            low=df_15m["low"],
+                            close=df_15m["close"],
+                            name=f"{sc_chart_sym} 15m",
+                            increasing_line_color="#10b981",
+                            decreasing_line_color="#ef4444",
+                        ),
+                        go.Scatter(x=xs15, y=ema(df_15m["close"], 9), name="EMA 9", line={"color": "#38bdf8", "width": 1.3}),
+                        go.Scatter(x=xs15, y=ema(df_15m["close"], 21), name="EMA 21", line={"color": "#f59e0b", "width": 1.3}),
+                    ]
+                )
+                if sc_sel and sc_sel.entry_price > 0 and sc_sel.stop_loss != sc_sel.entry_price:
+                    fig15.add_hline(y=sc_sel.entry_price, line_dash="dash", line_color="#38bdf8", annotation_text=f"Entry {sc_sel.entry_price}", annotation_position="top left", annotation_font_color="#38bdf8")
+                    fig15.add_hline(y=sc_sel.stop_loss, line_dash="dash", line_color="#ef4444", annotation_text=f"SL {sc_sel.stop_loss}", annotation_position="bottom left", annotation_font_color="#f87171")
+                    fig15.add_hline(y=sc_sel.tp2_price, line_dash="dot", line_color="#10b981", annotation_text=f"1:2 TP {sc_sel.tp2_price}", annotation_position="top left", annotation_font_color="#34d399")
+                fig15.update_layout(
+                    template="plotly_dark",
+                    paper_bgcolor="#111827",
+                    plot_bgcolor="#0f172a",
+                    font={"color": "#e2e8f0"},
+                    xaxis_rangeslider_visible=False,
+                    height=275,
+                    margin={"l": 10, "r": 10, "t": 24, "b": 10},
+                    legend={"orientation": "h", "y": 1.06, "font": {"color": "#f1f5f9"}},
+                )
+                st.plotly_chart(fig15, use_container_width=True)
+            else:
+                st.info(f"No 15m candles cached yet for {sc_chart_sym}. Click 'Sync 15m Scalp Feed'.")
+
+        with sc_right:
+            st.markdown("#### Instant Trade Ticket (15m Scalp)")
+            ticket_sym = sc_chart_sym
+            sc_t = scalp_by_sym.get(ticket_sym)
+            default_px = float(sc_t.live_price if sc_t and sc_t.live_price > 0 else 100.0)
+            default_sl = float(sc_t.stop_loss if sc_t and sc_t.stop_loss > 0 else default_px * 0.995)
+            default_tp1 = float(sc_t.tp1_price if sc_t and sc_t.tp1_price > 0 else default_px * 1.005)
+            default_tp2 = float(sc_t.tp2_price if sc_t and sc_t.tp2_price > 0 else default_px * 1.01)
+            default_lots = int(cfg.risk.fixed_lots_per_symbol.get(ticket_sym, cfg.risk.fixed_lots_default))
+
+            st.caption(f"Selected: **{ASSET_LABELS.get(ticket_sym, ticket_sym)}** | Signal: **{sc_t.signal if sc_t else 'WAIT'}** ({sc_t.trigger if sc_t else ''})")
+            ord_type = st.selectbox("Execution Type", ["market_order", "limit_order"], format_func=lambda x: "Market (Instant Fill)" if x == "market_order" else "Limit (At Entry Price)")
+            lots_in = st.number_input("Lots (Contracts)", min_value=1, max_value=10000, value=default_lots, step=1)
+            entry_in = st.number_input("Entry Price", value=default_px, format="%.4f")
+            sl_in = st.number_input("Stop Loss (SL)", value=default_sl, format="%.4f")
+            tp2_in = st.number_input("Target (1:2 RR)", value=default_tp2, format="%.4f")
+
+            risk_dist = abs(entry_in - sl_in)
+            tp1_calc = (entry_in + risk_dist) if tp2_in >= entry_in else (entry_in - risk_dist)
+
+            b_buy, b_sell = st.columns(2)
+            if b_buy.button("INSTANT BUY / LONG", type="primary", use_container_width=True):
+                sl_buy = sl_in if sl_in < entry_in else (entry_in - max(risk_dist, entry_in * 0.003))
+                tp1_buy = entry_in + abs(entry_in - sl_buy)
+                tp2_buy = tp2_in if tp2_in > entry_in else (entry_in + 2.0 * abs(entry_in - sl_buy))
+                ok, res = _api_post(
+                    "/scalp/instant-trade",
+                    {
+                        "symbol": ticket_sym, "direction": "long",
+                        "entry_price": entry_in, "stop_loss": sl_buy,
+                        "tp1_price": tp1_buy, "tp2_price": tp2_buy,
+                        "lots": int(lots_in), "order_type": ord_type,
+                    },
+                )
+                st.success(f"LONG Executed: {res}") if ok else st.error(f"Blocked: {res}")
+            if b_sell.button("INSTANT SELL / SHORT", use_container_width=True):
+                sl_sell = sl_in if sl_in > entry_in else (entry_in + max(risk_dist, entry_in * 0.003))
+                tp1_sell = entry_in - abs(sl_sell - entry_in)
+                tp2_sell = tp2_in if tp2_in < entry_in else (entry_in - 2.0 * abs(sl_sell - entry_in))
+                ok, res = _api_post(
+                    "/scalp/instant-trade",
+                    {
+                        "symbol": ticket_sym, "direction": "short",
+                        "entry_price": entry_in, "stop_loss": sl_sell,
+                        "tp1_price": tp1_sell, "tp2_price": tp2_sell,
+                        "lots": int(lots_in), "order_type": ord_type,
+                    },
+                )
+                st.success(f"SHORT Executed: {res}") if ok else st.error(f"Blocked: {res}")
+            st.caption(f"TP1 (1:1 BE): {_fmt_px(tp1_calc)} • Mode: {status['mode'].upper()} • RiskEngine & SL-before-liquidation enforced.")
 
     # Full-Width Interactive Candlestick Chart + Entry/SL/Target Overlay
     c_sym, c_bars, c_ema = st.columns([1.6, 1.4, 1.0])

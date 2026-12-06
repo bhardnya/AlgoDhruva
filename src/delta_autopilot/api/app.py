@@ -12,7 +12,9 @@ from pydantic import BaseModel, Field
 from delta_autopilot.api.admin_auth import AdminAuthManager
 from delta_autopilot.api.state import BotRuntimeState
 from delta_autopilot.config.schema import RiskConfig
+from delta_autopilot.exchange.base import ProductSpec
 from delta_autopilot.notifications.whatsapp_notifier import WhatsAppNotifier
+from delta_autopilot.strategy.entry import TradeSignal
 
 
 class SymbolsUpdateRequest(BaseModel):
@@ -58,6 +60,18 @@ class WhatsAppLinkRequest(BaseModel):
     callmebot_apikey: str = ""
     waha_base_url: str = ""
     send_test: bool = True
+
+
+class InstantScalpTradeRequest(BaseModel):
+    symbol: str
+    direction: str = Field(..., pattern="^(long|short)$")
+    entry_price: float = Field(..., gt=0)
+    stop_loss: float = Field(..., gt=0)
+    tp1_price: float = Field(..., gt=0)
+    tp2_price: float = Field(..., gt=0)
+    lots: int | None = Field(default=None, ge=1)
+    order_type: str = Field(default="market_order", pattern="^(market_order|limit_order)$")
+    trigger_reason: str = "15m_quick_scalp"
 
 
 def _extract_bearer(authorization: str | None) -> str:
@@ -474,5 +488,97 @@ def create_app(state: BotRuntimeState) -> FastAPI:
         rt.risk_engine.reset_kill_switch()
         rt.db.log_audit("kill_switch_reset", "Kill switch cleared by admin")
         return {"kill_switch_active": False}
+
+    @app.post("/scalp/instant-trade", dependencies=[Depends(verify_control_auth)])
+    async def instant_scalp_trade(req: InstantScalpTradeRequest) -> dict[str, Any]:
+        """Execute a 15m quick scalp trade through RiskEngine & OrderManager."""
+        rt: BotRuntimeState = app.state.runtime
+        sym = req.symbol.strip().upper()
+        risk_dist = abs(req.entry_price - req.stop_loss)
+        if risk_dist <= 0:
+            raise HTTPException(status_code=422, detail="Entry price and Stop-Loss cannot be equal")
+
+        rr = abs(req.tp2_price - req.entry_price) / risk_dist
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        entry_mode = "confirmation" if req.order_type == "market_order" else "limit_proximal"
+        sig = TradeSignal(
+            signal_id=f"scalp_{sym}_{now_ts}",
+            symbol=sym,
+            direction=req.direction,
+            entry_mode=entry_mode,
+            entry_price=req.entry_price,
+            stop_loss=req.stop_loss,
+            tp1_price=req.tp1_price,
+            tp2_price=req.tp2_price,
+            risk_distance=risk_dist,
+            rr_ratio=round(rr, 2),
+            zone_id=f"scalp15m_{sym}_{now_ts}",
+            zone_pattern="SCALP_15M",
+            zone_score=80.0,
+            atr=risk_dist,
+            created_ts=now_ts,
+            order_expiry_candles=4,
+            metadata={"confirm_reason": req.trigger_reason},
+        )
+
+        # Resolve product spec (from exchange if attached, or safe Delta defaults)
+        prod: ProductSpec | None = None
+        if rt.order_manager is not None:
+            try:
+                prods = await rt.order_manager.exchange.fetch_products()
+                prod = prods.get(sym)
+            except Exception:
+                prod = None
+        if prod is None:
+            cv_defaults = {"BTCUSD": 0.001, "ETHUSD": 0.01, "PAXGUSD": 0.001, "SLVONUSD": 0.1, "XRPUSD": 1.0, "SOLUSD": 1.0, "BNBUSD": 0.1}
+            tick_defaults = {"BTCUSD": 0.5, "ETHUSD": 0.05, "PAXGUSD": 0.01, "SLVONUSD": 0.01, "XRPUSD": 0.0001, "SOLUSD": 0.0001, "BNBUSD": 0.001}
+            prod = ProductSpec(
+                product_id=27 if sym == "BTCUSD" else 0,
+                symbol=sym,
+                tick_size=tick_defaults.get(sym, 0.01),
+                contract_value=cv_defaults.get(sym, 1.0),
+                contract_unit_currency="",
+                quoting_asset="USD",
+                settling_asset="USD",
+                contract_type="perpetual_futures",
+                state="live",
+                default_leverage=100.0,
+            )
+
+        # Optional lot override validated through RiskEngine
+        orig_fixed = dict(rt.cfg.risk.fixed_lots_per_symbol)
+        orig_mode = rt.cfg.risk.sizing_mode
+        if req.lots is not None:
+            rt.cfg.risk.sizing_mode = "fixed_lots"
+            rt.cfg.risk.fixed_lots_per_symbol[sym] = req.lots
+        try:
+            decision = rt.risk_engine.evaluate_signal(sig, prod, now_ts=now_ts)
+        finally:
+            rt.cfg.risk.fixed_lots_per_symbol = orig_fixed
+            rt.cfg.risk.sizing_mode = orig_mode
+
+        if not decision.approved or decision.sizing is None:
+            raise HTTPException(status_code=400, detail=f"RiskEngine veto: {decision.veto_reason}")
+
+        if rt.order_manager is None:
+            raise HTTPException(status_code=503, detail="Execution OrderManager not attached")
+
+        trade = await rt.order_manager.submit_entry(sig, decision, prod)
+        if trade is None:
+            raise HTTPException(status_code=400, detail="Order submission rejected")
+
+        # Refresh RiskEngine open positions from broker
+        rt.risk_engine.state.open_positions = await rt.order_manager.exchange.fetch_positions()
+        return {
+            "submitted": True,
+            "trade_id": trade.trade_id,
+            "symbol": trade.symbol,
+            "direction": trade.direction,
+            "size": trade.size,
+            "entry_price": trade.entry_price,
+            "sl_price": trade.sl_price,
+            "tp2_price": trade.tp2_price,
+            "status": trade.status,
+        }
 
     return app
