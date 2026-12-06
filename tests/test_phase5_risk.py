@@ -162,3 +162,26 @@ def test_daily_loss_correlation_spread_and_kill_switch_vetoes() -> None:
     dec_kill = engine.evaluate_signal(_signal(), btc, now_ts=day1 + 86400)
     assert not dec_kill.approved
     assert "kill_switch_active" in (dec_kill.veto_reason or "")
+
+
+def test_fixed_usd_1_dollar_per_trade_accuracy_mode() -> None:
+    ecfg = EntryExitConfig()
+    rcfg = RiskConfig(
+        sizing_mode="fixed_usd",
+        fixed_trade_usd=1.0,
+        target_leverage=50.0,
+        max_leverage=100.0,
+        max_risk_per_trade_pct=20.0,
+    )
+    engine = RiskEngine(rcfg, ecfg, initial_equity=10.0)
+    # 1 lot BTCUSD = 0.001 BTC * 42000 = $42 notional -> $0.84 margin @ 50x, SL $400 -> $0.40 risk <= $1
+    dec = engine.evaluate_signal(
+        _signal(entry=42000.0, sl=41600.0, tp1=42400.0, tp2=42800.0),
+        _btc_spec(),
+        now_ts=1_700_000_000,
+    )
+    assert dec.approved is True
+    assert dec.sizing is not None
+    assert dec.sizing.size == 1
+    assert dec.sizing.required_margin_usd <= 1.0
+    assert dec.sizing.risk_usd <= 1.0

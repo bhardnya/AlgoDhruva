@@ -29,7 +29,8 @@ from delta_autopilot.notifications.logging_setup import setup_logging
 def test_load_default_config() -> None:
     cfg = load_config(Path("config/config.yaml"))
     assert cfg.trading.initial_equity_usd == 10.0
-    assert cfg.risk.fixed_lots_per_symbol["BTCUSD"] == 5
+    assert cfg.risk.sizing_mode == "fixed_usd"
+    assert cfg.risk.fixed_trade_usd == 1.0
     assert cfg.risk.target_leverage == 50.0
     assert cfg.risk.max_leverage == 100.0
     assert cfg.zones.min_score_threshold == 65.0

@@ -82,6 +82,12 @@ def compute_position_sizing(
 
     if risk_cfg.sizing_mode == "fixed_lots":
         size = int(risk_cfg.fixed_lots_per_symbol.get(symbol, risk_cfg.fixed_lots_default))
+    elif risk_cfg.sizing_mode == "fixed_usd":
+        # Cap BOTH initial margin and SL risk at fixed_trade_usd (e.g. $1 per test trade).
+        max_margin_usd = min(risk_cfg.fixed_trade_usd, available_margin_usd * 0.99)
+        max_by_margin = math.floor((max_margin_usd * leverage) / max(entry_price * product.contract_value, 1e-12))
+        max_by_risk = math.floor(risk_cfg.fixed_trade_usd / max(sl_distance * product.contract_value, 1e-12))
+        size = min(max_by_margin, max_by_risk)
     else:
         risk_budget_usd = basis * (risk_cfg.risk_per_trade_pct / 100.0)
         raw_contracts = risk_budget_usd / (sl_distance * product.contract_value)

@@ -286,13 +286,20 @@ def _render_admin_panel(cfg, status: dict) -> None:
             env_opts = ["india_testnet", "india_live", "global_testnet", "global_live"]
             cur_env = str(d_stat.get("environment") or cfg.exchange.environment)
             env_idx = env_opts.index(cur_env) if cur_env in env_opts else 0
-            d_env = st.selectbox("Delta Environment (test on india_testnet first)", env_opts, index=env_idx)
+            d_env = st.selectbox("Delta Environment (select india_live for real Delta India keys)", env_opts, index=env_idx)
+            auto_det = st.checkbox("Auto-detect India Live / Testnet / Global if key differs", value=True)
             d_key = st.text_input("Delta API Key", type="password", placeholder="Paste Trading-Only API key")
             d_sec = st.text_input("Delta API Secret", type="password", placeholder="Paste API Secret")
             if st.form_submit_button("Verify & Link Delta Exchange Account", type="primary", use_container_width=True):
                 ok, res = _api_post(
                     "/admin/delta-link",
-                    {"environment": d_env, "api_key": d_key, "api_secret": d_sec, "save_to_env": True},
+                    {
+                        "environment": d_env,
+                        "api_key": d_key,
+                        "api_secret": d_sec,
+                        "save_to_env": True,
+                        "auto_detect_environment": auto_det,
+                    },
                 )
                 if ok:
                     st.success(f"Connected ({res.get('environment')})! Balances: {res.get('balances')} | Open Pos: {res.get('open_positions_count')}")
@@ -317,14 +324,16 @@ def _render_admin_panel(cfg, status: dict) -> None:
     with t_risk:
         with st.form("admin_risk_form"):
             r1, r2, r3, r4 = st.columns(4)
-            sizing_mode = r1.selectbox("Sizing Mode", ["fixed_lots", "risk_pct"], index=0 if cfg.risk.sizing_mode == "fixed_lots" else 1)
-            btc_lots = r2.number_input("BTCUSD Lots", min_value=1, max_value=1000, value=int(cfg.risk.fixed_lots_per_symbol.get("BTCUSD", 5)))
+            modes = ["fixed_usd", "fixed_lots", "risk_pct"]
+            m_idx = modes.index(cfg.risk.sizing_mode) if cfg.risk.sizing_mode in modes else 0
+            sizing_mode = r1.selectbox("Sizing Mode", modes, index=m_idx)
+            trade_usd = r2.number_input("Trade Budget ($ USD)", min_value=0.5, max_value=10000.0, value=float(cfg.risk.fixed_trade_usd), step=0.5)
             t_lev = r3.number_input("Target Leverage (x)", min_value=1.0, max_value=200.0, value=float(cfg.risk.target_leverage), step=5.0)
             r_pct = r4.number_input("Risk / Trade (%)", min_value=0.1, max_value=100.0, value=float(cfg.risk.risk_per_trade_pct), step=0.25)
             if st.form_submit_button("Save Risk Policy"):
                 ok, res = _api_post("/control/risk", {
                     "sizing_mode": sizing_mode,
-                    "fixed_lots_per_symbol": {**cfg.risk.fixed_lots_per_symbol, "BTCUSD": int(btc_lots)},
+                    "fixed_trade_usd": trade_usd,
                     "target_leverage": t_lev,
                     "risk_per_trade_pct": r_pct,
                 })
@@ -574,6 +583,10 @@ def render_dashboard() -> None:
             default_tp1 = float(sc_t.tp1_price if sc_t and sc_t.tp1_price > 0 else default_px * 1.005)
             default_tp2 = float(sc_t.tp2_price if sc_t and sc_t.tp2_price > 0 else default_px * 1.01)
             default_lots = int(cfg.risk.fixed_lots_per_symbol.get(ticket_sym, cfg.risk.fixed_lots_default))
+            if cfg.risk.sizing_mode == "fixed_usd":
+                cv_approx = {"BTCUSD": 0.001, "ETHUSD": 0.01, "PAXGUSD": 0.001, "SLVONUSD": 0.1, "XRPUSD": 1.0, "SOLUSD": 1.0, "BNBUSD": 0.1}.get(ticket_sym, 1.0)
+                est_lots = int((cfg.risk.fixed_trade_usd * cfg.risk.target_leverage) / max(default_px * cv_approx, 1e-9))
+                default_lots = max(1, est_lots)
 
             st.caption(f"Selected: **{ASSET_LABELS.get(ticket_sym, ticket_sym)}** | Signal: **{sc_t.signal if sc_t else 'WAIT'}** ({sc_t.trigger if sc_t else ''})")
             ord_type = st.selectbox("Execution Type", ["market_order", "limit_order"], format_func=lambda x: "Market (Instant Fill)" if x == "market_order" else "Limit (At Entry Price)")

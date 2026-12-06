@@ -139,3 +139,45 @@ def test_admin_delta_link_requires_2fa_and_never_leaks_secret(tmp_path: Path, mo
     assert body["masked_api_key"] == "my_d****9999"
     assert "super_secret_do_not_leak" not in resp.text
     assert re.state.equity == 25.5
+
+
+def test_admin_delta_link_auto_detects_india_live_on_invalid_api_key(tmp_path: Path, monkeypatch) -> None:
+    from delta_autopilot.exchange.base import Balance
+    from delta_autopilot.exchange.rest_client import DeltaAPIError, DeltaRestClient
+
+    cfg = AppConfig()
+    db = Database(f"sqlite:///{tmp_path / 'delta_auto.db'}")
+    re = RiskEngine(cfg.risk, cfg.entry_exit, initial_equity=10.0)
+    app = create_app(BotRuntimeState(cfg=cfg, db=db, risk_engine=re, running=True))
+    client = TestClient(app)
+
+    setup = client.post("/admin/setup", json={"username": "admin", "password": "StrongPassword!123"})
+    secret = setup.json()["totp_secret"]
+    act = client.post("/admin/verify-2fa-setup", json={"username": "admin", "totp_code": pyotp.TOTP(secret).now()})
+    headers = {"Authorization": f"Bearer {act.json()['session_token']}"}
+
+    async def fake_balances(self):
+        if "testnet" in self.base_url:
+            raise DeltaAPIError(401, "{'error': {'code': 'invalid_api_key'}}", code="invalid_api_key")
+        return [Balance("USD", 50.0, 50.0, 0.0, 0.0)]
+
+    async def fake_positions(self, product_ids=None):
+        return []
+
+    monkeypatch.setattr(DeltaRestClient, "fetch_balances", fake_balances)
+    monkeypatch.setattr(DeltaRestClient, "fetch_positions", fake_positions)
+
+    resp = client.post(
+        "/admin/delta-link",
+        headers=headers,
+        json={
+            "environment": "india_testnet",
+            "api_key": "live_india_key_1234",
+            "api_secret": "live_india_sec_5678",
+            "save_to_env": False,
+            "auto_detect_environment": True,
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["environment"] == "india_live"
+    assert re.state.equity == 50.0

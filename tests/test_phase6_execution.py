@@ -124,6 +124,8 @@ async def test_paper_broker_full_trade_lifecycle_tp1_be_tp2_and_kill_switch(tmp_
     products = await paper.fetch_products()
 
     cfg = AppConfig()
+    cfg.risk.sizing_mode = "fixed_lots"
+    cfg.risk.fixed_lots_per_symbol = {"BTCUSD": 5}
     re = RiskEngine(cfg.risk, cfg.entry_exit, initial_equity=10.0)
     om = OrderManager(paper, db, re, cfg)
 

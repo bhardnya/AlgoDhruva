@@ -80,6 +80,7 @@ class DeltaLinkRequest(BaseModel):
     api_key: str = Field(..., min_length=6)
     api_secret: str = Field(..., min_length=6)
     save_to_env: bool = True
+    auto_detect_environment: bool = True
 
 
 def _mask_key(key: str) -> str:
@@ -375,31 +376,61 @@ def create_app(state: BotRuntimeState) -> FastAPI:
     ) -> dict[str, Any]:
         """Verify Delta Exchange API credentials live and link account securely."""
         rt: BotRuntimeState = app.state.runtime
-        rest_url = ENVIRONMENT_URLS[req.environment]["rest"]
-        client = DeltaRestClient(
-            base_url=rest_url,
-            api_key=req.api_key.strip(),
-            api_secret=req.api_secret.strip(),
-        )
-        try:
-            balances = await client.fetch_balances()
-            positions = await client.fetch_positions()
-        except DeltaAPIError as exc:
-            rt.db.log_audit("delta_link_failed", f"Delta verification failed ({req.environment}): {exc}")
-            raise HTTPException(status_code=400, detail=f"Delta verification failed: {exc}") from exc
-        finally:
-            await client.close()
+        clean_key = req.api_key.strip().strip('"').strip("'")
+        clean_secret = req.api_secret.strip().strip('"').strip("'")
 
-        rt.cfg.exchange.environment = req.environment  # type: ignore[assignment]
-        os.environ["DELTA_ENVIRONMENT"] = req.environment
-        os.environ["DELTA_API_KEY"] = req.api_key.strip()
-        os.environ["DELTA_API_SECRET"] = req.api_secret.strip()
+        envs_to_try = [req.environment]
+        if req.auto_detect_environment:
+            for alt in ("india_live", "india_testnet", "global_live", "global_testnet"):
+                if alt not in envs_to_try:
+                    envs_to_try.append(alt)
+
+        chosen_env = req.environment
+        balances = []
+        positions = []
+        last_err: DeltaAPIError | None = None
+
+        for env_candidate in envs_to_try:
+            rest_url = ENVIRONMENT_URLS[env_candidate]["rest"]
+            client = DeltaRestClient(base_url=rest_url, api_key=clean_key, api_secret=clean_secret, max_retries=1)
+            try:
+                balances = await client.fetch_balances()
+                positions = await client.fetch_positions()
+                chosen_env = env_candidate
+                last_err = None
+                break
+            except DeltaAPIError as exc:
+                last_err = exc
+                # Stop probing other environments if key was recognized (e.g. bad signature or IP block)
+                if exc.code != "invalid_api_key":
+                    chosen_env = env_candidate
+                    break
+            finally:
+                await client.close()
+
+        if last_err is not None:
+            hint = ""
+            if last_err.code == "invalid_api_key":
+                hint = (
+                    " (Key was rejected as invalid_api_key across checked Delta environments. "
+                    "Verify you pasted the exact API Key—not API Secret—and created it on Delta Exchange India or Testnet.)"
+                )
+            elif last_err.code == "expired_signature":
+                hint = " (Check system clock NTP sync; Delta requires timestamp within 5 seconds of UTC.)"
+            rt.db.log_audit("delta_link_failed", f"Delta verification failed ({chosen_env}): {last_err}")
+            raise HTTPException(status_code=400, detail=f"Delta verification failed on {chosen_env}: {last_err}{hint}")
+
+        rest_url = ENVIRONMENT_URLS[chosen_env]["rest"]
+        rt.cfg.exchange.environment = chosen_env  # type: ignore[assignment]
+        os.environ["DELTA_ENVIRONMENT"] = chosen_env
+        os.environ["DELTA_API_KEY"] = clean_key
+        os.environ["DELTA_API_SECRET"] = clean_secret
         if req.save_to_env:
             _update_dotenv_vars(
                 {
-                    "DELTA_ENVIRONMENT": req.environment,
-                    "DELTA_API_KEY": req.api_key.strip(),
-                    "DELTA_API_SECRET": req.api_secret.strip(),
+                    "DELTA_ENVIRONMENT": chosen_env,
+                    "DELTA_API_KEY": clean_key,
+                    "DELTA_API_SECRET": clean_secret,
                 }
             )
 
@@ -408,14 +439,14 @@ def create_app(state: BotRuntimeState) -> FastAPI:
             rt.risk_engine.state.equity = usd_bal.balance
             rt.risk_engine.state.available_margin = usd_bal.available_balance
 
-        masked = _mask_key(req.api_key)
+        masked = _mask_key(clean_key)
         rt.db.log_audit(
             "delta_account_linked",
-            f"Admin '{payload['sub']}' linked Delta Exchange ({req.environment}, key={masked})",
+            f"Admin '{payload['sub']}' linked Delta Exchange ({chosen_env}, key={masked})",
         )
         return {
             "connected": True,
-            "environment": req.environment,
+            "environment": chosen_env,
             "rest_base_url": rest_url,
             "masked_api_key": masked,
             "balances": [

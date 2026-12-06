@@ -149,9 +149,10 @@ class EntryExitConfig(BaseModel):
 
 
 class RiskConfig(BaseModel):
-    sizing_mode: Literal["risk_pct", "fixed_lots"] = "fixed_lots"
+    sizing_mode: Literal["risk_pct", "fixed_lots", "fixed_usd"] = "fixed_usd"
+    fixed_trade_usd: float = Field(1.0, gt=0, le=100_000.0)
     fixed_lots_default: int = Field(1, ge=1)
-    fixed_lots_per_symbol: dict[str, int] = Field(default_factory=lambda: {"BTCUSD": 5})
+    fixed_lots_per_symbol: dict[str, int] = Field(default_factory=lambda: {"BTCUSD": 1})
     risk_per_trade_pct: float = Field(1.0, gt=0, le=100.0)
     max_risk_per_trade_pct: float = Field(35.0, gt=0, le=100.0)
     equity_basis: Literal["total_equity", "available_margin"] = "total_equity"

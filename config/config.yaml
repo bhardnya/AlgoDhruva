@@ -118,12 +118,14 @@ entry_exit:
   post_only_limit_entry: false
 
 risk:
-  # fixed_lots: use fixed_lots_per_symbol / fixed_lots_default (for $10 + 5 BTC lots testing)
-  # risk_pct:   size positions dynamically by risk_per_trade_pct of equity (recommended as account grows)
-  sizing_mode: fixed_lots
+  # fixed_usd:  cap BOTH margin used and SL risk at fixed_trade_usd ($1/trade for accuracy testing)
+  # fixed_lots: use fixed_lots_per_symbol / fixed_lots_default
+  # risk_pct:   size positions dynamically by risk_per_trade_pct of equity
+  sizing_mode: fixed_usd
+  fixed_trade_usd: 1.0
   fixed_lots_default: 1
   fixed_lots_per_symbol:
-    BTCUSD: 5
+    BTCUSD: 1
   risk_per_trade_pct: 1.0
   # Hard risk ceiling per trade (% of equity); RiskEngine vetoes trades whose SL loss exceeds this.
   # With $10 capital & 5 BTC lots (~$214 notional), keep ~35% for testing, or lower to 1.5% when scaling equity.
