@@ -26,8 +26,8 @@ API_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 CUSTOM_CSS = """
 <style>
   .stApp { background-color: #0b1120; color: #f1f5f9; }
-  header[data-testid="stHeader"] { background: rgba(11, 17, 32, 0.9); }
-  .block-container { padding-top: 1.2rem; padding-bottom: 2rem; max-width: 1520px; }
+  header[data-testid="stHeader"] { background: transparent; height: 2.5rem; }
+  .block-container { padding-top: 2.8rem; padding-bottom: 2rem; max-width: 1520px; }
   .ad-topbar {
     display: flex; align-items: center; justify-content: space-between;
     background: linear-gradient(135deg, #111827 0%, #162033 100%);
