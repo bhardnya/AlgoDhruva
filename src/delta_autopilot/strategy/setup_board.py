@@ -1,4 +1,4 @@
-"""Possible 4H Supply & Demand trade setup scanner for dashboard & alerts."""
+"""Possible Supply & Demand trade setup scanner (Intraday 1H & Swing 4H) for dashboard & alerts."""
 
 from __future__ import annotations
 
@@ -29,10 +29,12 @@ ASSET_LABELS: dict[str, str] = {
 class PossibleTradeSetup:
     symbol: str
     asset_name: str
+    timeframe: str
     current_price: float
-    trend_4h: str
+    change_24h_pct: float | None
+    trend_bias: str
     htf_bias_1d: str
-    status: str            # READY_RETEST | WATCHING_PULLBACK | FILTER_WAIT | NO_ZONE
+    status: str            # READY_RETEST | APPROACHING_ZONE | WATCHING_PULLBACK | FILTER_WAIT | NO_ZONE
     direction: str         # long | short | -
     pattern: str           # DBR | RBR | RBD | DBD | -
     zone_score: float
@@ -49,26 +51,36 @@ class PossibleTradeSetup:
 
 
 def build_possible_setups(
-    candles_4h: dict[str, pd.DataFrame],
+    candles_tf: dict[str, pd.DataFrame],
     candles_1d: dict[str, pd.DataFrame],
     cfg: AppConfig,
+    timeframe: str = "4h",
+    live_prices: dict[str, float] | None = None,
+    changes_24h: dict[str, float] | None = None,
 ) -> tuple[list[PossibleTradeSetup], dict[str, list]]:
-    """Evaluate every symbol and return the best upcoming or ready 4H S&D trade setup."""
+    """Evaluate every symbol and return the best intraday/4H S&D setup with live current price."""
     setups: list[PossibleTradeSetup] = []
     zones_by_symbol: dict[str, list] = {}
+    live_map = live_prices or {}
+    chg_map = changes_24h or {}
 
     for sym in cfg.trading.symbols:
         label = ASSET_LABELS.get(sym, sym)
-        df4_raw = candles_4h.get(sym, pd.DataFrame())
+        df_raw = candles_tf.get(sym, pd.DataFrame())
         df1d_raw = candles_1d.get(sym, pd.DataFrame())
-        if df4_raw.empty or len(df4_raw) < 30:
+        live_px = live_map.get(sym)
+        chg_pct = chg_map.get(sym)
+
+        if df_raw.empty or len(df_raw) < 30:
             zones_by_symbol[sym] = []
             setups.append(
                 PossibleTradeSetup(
                     symbol=sym,
                     asset_name=label,
-                    current_price=0.0,
-                    trend_4h="Neutral",
+                    timeframe=timeframe,
+                    current_price=round(float(live_px or 0.0), 5),
+                    change_24h_pct=chg_pct,
+                    trend_bias="Neutral",
                     htf_bias_1d="neutral",
                     status="NO_DATA",
                     direction="-",
@@ -83,14 +95,14 @@ def build_possible_setups(
                     tp1_price=None,
                     tp2_price=None,
                     rr_ratio=None,
-                    filter_note="insufficient_4h_candles",
+                    filter_note=f"insufficient_{timeframe}_candles",
                 )
             )
             continue
 
-        df4 = compute_indicators(df4_raw, cfg.filters, cfg.zones)
+        df = compute_indicators(df_raw, cfg.filters, cfg.zones)
         struct = analyze_market_structure(
-            df4, lookback=cfg.filters.swing_lookback, equal_tol_atr=cfg.filters.equal_level_tolerance_atr
+            df, lookback=cfg.filters.swing_lookback, equal_tol_atr=cfg.filters.equal_level_tolerance_atr
         )
 
         htf_bias = "neutral"
@@ -100,15 +112,15 @@ def build_possible_setups(
             htf_bias = compute_htf_bias(df1d, cfg.filters.htf_ema_period)
             htf_zones = detect_zones(df1d, sym, "1d", cfg.zones)
 
-        zones = detect_zones(df4, sym, "4h", cfg.zones, structure_breaks=struct.breaks, htf_zones=htf_zones)
+        zones = detect_zones(df, sym, timeframe, cfg.zones, structure_breaks=struct.breaks, htf_zones=htf_zones)
         zones_by_symbol[sym] = zones
 
-        last_row = df4.iloc[-1]
-        px = float(last_row["close"])
+        last_row = df.iloc[-1]
+        px = float(live_px) if live_px is not None and live_px > 0 else float(last_row["close"])
         atr_val = float(last_row["atr"]) if pd.notna(last_row["atr"]) else 0.0
         ef = float(last_row["ema_fast"]) if pd.notna(last_row["ema_fast"]) else px
         es = float(last_row["ema_slow"]) if pd.notna(last_row["ema_slow"]) else px
-        trend_4h = "Bullish" if (px > es and ef > es) else ("Bearish" if (px < es and ef < es) else "Neutral")
+        trend_bias = "Bullish" if (px > es and ef > es) else ("Bearish" if (px < es and ef < es) else "Neutral")
 
         candidates = [z for z in zones if z.state in {"fresh", "tested"} and z.score >= cfg.zones.min_score_threshold]
         if not candidates:
@@ -117,20 +129,34 @@ def build_possible_setups(
         if not candidates:
             setups.append(
                 PossibleTradeSetup(
-                    symbol=sym, asset_name=label, current_price=round(px, 5),
-                    trend_4h=trend_4h, htf_bias_1d=htf_bias, status="NO_ZONE",
-                    direction="-", pattern="-", zone_score=0.0, zone_state="-",
-                    proximal=None, distal=None, distance_pct=None,
-                    entry_price=None, stop_loss=None, tp1_price=None, tp2_price=None,
-                    rr_ratio=None, filter_note="no_active_4h_zone",
+                    symbol=sym,
+                    asset_name=label,
+                    timeframe=timeframe,
+                    current_price=round(px, 5),
+                    change_24h_pct=chg_pct,
+                    trend_bias=trend_bias,
+                    htf_bias_1d=htf_bias,
+                    status="NO_ZONE",
+                    direction="-",
+                    pattern="-",
+                    zone_score=0.0,
+                    zone_state="-",
+                    proximal=None,
+                    distal=None,
+                    distance_pct=None,
+                    entry_price=None,
+                    stop_loss=None,
+                    tp1_price=None,
+                    tp2_price=None,
+                    rr_ratio=None,
+                    filter_note=f"no_active_{timeframe}_zone",
                 )
             )
             continue
 
-        # Prefer zones that pass filters, then nearest to price & highest score
         ranked: list[tuple[int, float, float, object, object]] = []
         for z in candidates:
-            flt = evaluate_trade_filters(df4, z, struct, htf_bias, cfg.filters)
+            flt = evaluate_trade_filters(df, z, struct, htf_bias, cfg.filters)
             dist_pct = abs(px - z.proximal) / max(px, 1e-9) * 100.0
             ranked.append((1 if flt.passed else 0, -dist_pct, z.score, z, flt))
         ranked.sort(key=lambda t: (t[0], t[2], t[1]), reverse=True)
@@ -156,8 +182,10 @@ def build_possible_setups(
             PossibleTradeSetup(
                 symbol=sym,
                 asset_name=label,
+                timeframe=timeframe,
                 current_price=round(px, 5),
-                trend_4h=trend_4h,
+                change_24h_pct=chg_pct,
+                trend_bias=trend_bias,
                 htf_bias_1d=htf_bias,
                 status=status,
                 direction=direction,
@@ -176,7 +204,4 @@ def build_possible_setups(
             )
         )
 
-    # Order: READY_RETEST -> APPROACHING_ZONE -> WATCHING_PULLBACK -> FILTER_WAIT -> others
-    order_map = {"READY_RETEST": 0, "APPROACHING_ZONE": 1, "WATCHING_PULLBACK": 2, "FILTER_WAIT": 3, "NO_ZONE": 4, "NO_DATA": 5}
-    setups.sort(key=lambda s: (order_map.get(s.status, 9), -s.zone_score))
     return setups, zones_by_symbol
