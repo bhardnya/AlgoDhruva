@@ -545,16 +545,28 @@ def render_dashboard() -> None:
             }
             for z in sym_zones
         ]
-        st.dataframe(pd.DataFrame(z_rows), use_container_width=True, height=220) if z_rows else st.info("No zones detected yet.")
+        if z_rows:
+            st.dataframe(pd.DataFrame(z_rows), use_container_width=True, height=220)
+        else:
+            st.info("No zones detected yet.")
     with tab_pos:
         pos_data = _api_get("/positions") or []
-        st.dataframe(pd.DataFrame(pos_data), use_container_width=True, height=220) if pos_data else st.info("No open positions.")
+        if pos_data:
+            st.dataframe(pd.DataFrame(pos_data), use_container_width=True, height=220)
+        else:
+            st.info("No open positions.")
     with tab_ord:
         ord_data = _api_get("/orders") or []
-        st.dataframe(pd.DataFrame(ord_data), use_container_width=True, height=220) if ord_data else st.info("No pending orders.")
+        if ord_data:
+            st.dataframe(pd.DataFrame(ord_data), use_container_width=True, height=220)
+        else:
+            st.info("No pending orders.")
     with tab_trd:
         tr_data = _api_get("/trades") or []
-        st.dataframe(pd.DataFrame(tr_data), use_container_width=True, height=220) if tr_data else st.info("No recorded trades yet.")
+        if tr_data:
+            st.dataframe(pd.DataFrame(tr_data), use_container_width=True, height=220)
+        else:
+            st.info("No recorded trades yet.")
     with tab_pnl:
         st.json({"equity_usd": status["equity_usd"], "available_margin_usd": status["available_margin_usd"], **pnl})
 
